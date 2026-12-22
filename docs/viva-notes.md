@@ -162,3 +162,20 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 6 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 7: The Five Viva Demos & Runbook
+
+### Key Concepts in Simple Words
+1. **Why we added `DEMO_DELAY_SECONDS: ${DEMO_DELAY_SECONDS:-0}` under `environment:` in `docker-compose.yml`:**
+   - In Docker Compose, `env_file: .env` loads values from `.env`, while `environment:` takes higher precedence and reads shell overrides. That lets `demo_1_scaling.py` and `demo_2_fault_tolerance.py` temporarily slow workers down (`0.5s` or `6s`) and restore `0s` cleanly without editing `.env` on disk.
+2. **Why Demo 2 uses `docker kill` (not `docker stop`) to test fault tolerance:**
+   - `docker kill` sends `SIGKILL`, simulating a real sudden crash or power cut where the worker gets zero chance to clean up or acknowledge RabbitMQ. Because our worker calls `basic_ack` **last** (after PostgreSQL commits), RabbitMQ immediately redelivers the unacked message to another worker, and `batches.attempts` increases from `1` to `2`.
+3. **Why Demo 1 isn't an exact 4.00× speedup (we measured 3.66×):**
+   - Queuing 50 messages and Docker/Postgres/RabbitMQ overhead take a small fixed slice of time that doesn't shrink by 4×, so 4 parallel workers produce ~3.5–3.8× wall-clock speedup—classic Amdahl's Law in action!
+4. **Why the demo scripts use only Python's standard library:**
+   - Anyone cloning the repo (Hamza, Maham, or the grader) can run `python tools/demo_1_scaling.py` directly on Windows, macOS, or Linux with zero `pip install` steps on the host machine.
+
+### Milestone 7 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*

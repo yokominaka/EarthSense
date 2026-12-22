@@ -79,6 +79,8 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      DEMO_DELAY_SECONDS: ${DEMO_DELAY_SECONDS:-0}
     volumes:
       - staging_data:${STAGING_DIR:-/data/staging}
     depends_on:
