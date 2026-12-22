@@ -1,0 +1,21 @@
+# Local secrets and environment overrides (never commit real secrets)
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Temporary and log files
+*.tmp
+*.log
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
