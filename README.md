@@ -14,6 +14,36 @@ EarthSense fetches live earthquake and natural-event data from three sources (US
 ## Current Progress
 
 - **Milestone 0 (Done):** Repository layout, working rules (`CLAUDE.md`), `.env.example`, and approved shared contracts (`docs/contracts.md`).
+- **Milestone 1 (Done):** Full 10-service `docker-compose.yml` skeleton (pinned versions, healthchecks, named volumes, restart policies) and `db/schema.sql` creating `batches`, `events`, and `rejected_rows` automatically on first boot.
+
+## Quick Start (Current Milestone)
+
+1. Copy `.env.example` to `.env`:
+   ```bash
+   cp .env.example .env
+   ```
+2. Start all 10 containers from a clean state:
+   ```bash
+   docker compose up -d --build
+   ```
+3. Check that every container is healthy:
+   ```bash
+   docker compose ps
+   ```
+
+### Default Local Ports (configurable in `.env`)
+
+| Service | Default Port | URL / Notes |
+|---|---|---|
+| EarthSense Web UI (nginx) | `8088` | `http://localhost:8088` |
+| FastAPI REST + WS | `8000` | `http://localhost:8000/health` |
+| Grafana | `3001` | `http://localhost:3001` (login in `.env`) |
+| Prometheus | `9090` | `http://localhost:9090` |
+| Pushgateway | `9091` | `http://localhost:9091` |
+| RabbitMQ Management | `15672` | `http://localhost:15672` |
+| RabbitMQ Prometheus metrics | `15692` | `http://localhost:15692/metrics/per-object` |
+| PostgreSQL | `5432` | `earthsense` database |
+| Redis | `6379` | pub/sub broker |
 
 ## Project Layout
 

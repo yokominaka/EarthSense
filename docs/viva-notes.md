@@ -35,3 +35,26 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 3. **Q: Why can't our `WorkerDown` alert simply check `up == 0` when one of the 4 worker containers crashes?**
    - **A:** Prometheus discovers worker replicas using Docker DNS service discovery. When a replica stops or crashes, Docker removes its IP from DNS, so Prometheus no longer scrapes that target at all instead of recording `up == 0`. Checking whether the total count of healthy workers is below `EXPECTED_WORKERS` (`4`) for 30 seconds catches missing replicas reliably.
+
+---
+
+## Milestone 1: Docker Compose Skeleton & PostgreSQL Schema
+
+### Key Concepts in Simple Words
+1. **Healthchecks + `depends_on: condition: service_healthy`:**
+   - Starting a container does not mean the program inside is ready (PostgreSQL and RabbitMQ take several seconds to finish booting).
+   - Healthchecks tell Docker to run a small check (like `pg_isready` or `rabbitmq-diagnostics ping`) until the service is truly ready. Downstream services (`api`, `worker`, `ingestor`) wait for `service_healthy` instead of crashing on startup.
+2. **Named volumes (`postgres_data`, `staging_data`, `csv_inbox_data`) vs bind mounts (`./db/schema.sql`):**
+   - **Named volumes** are managed by Docker and store runtime data (database rows, staged raw files, incoming CSVs) so data survives container restarts—and `docker compose down -v` wipes them cleanly for a fresh start.
+   - **Bind mounts** (`./db/schema.sql`, `./ui/index.html`, `./monitoring/...`) map our Git-tracked source/config files read-only (`:ro`) into containers.
+3. **Why `db/schema.sql` runs automatically on first boot:**
+   - The official `postgres` Docker image automatically executes every `.sql` file inside `/docker-entrypoint-initdb.d/` when the data volume is empty. That means a fresh `docker compose up` builds all 3 tables with zero manual commands.
+4. **Why `worker` has NO host `ports:` mapping:**
+   - In Milestone 5 and Demo 1 we run **4 replicas** of `worker`. If `worker` tried to bind host port `8001`, replica #2 would crash because port `8001` would already be taken! Instead, workers only expose port `8001` inside Docker's internal network so Prometheus can scrape all 4 replicas via Docker DNS.
+5. **Why `ingestor` does NOT depend on `postgres` being healthy:**
+   - By design (Decoupling demo), `ingestor` must keep staging raw files and publishing to RabbitMQ even when PostgreSQL is stopped! So in `docker-compose.yml`, `ingestor` only depends on `rabbitmq`, not `postgres`.
+6. **Database `CHECK` constraints as a safety net:**
+   - Even though the Python worker cleans and validates data, PostgreSQL also enforces `CHECK` constraints (latitude `-90..90`, longitude `-180..180`, depth `-10..800`, severity `1..9`). If a bug ever slips past the worker, PostgreSQL refuses to store impossible data.
+
+### Milestone 1 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*
