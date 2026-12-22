@@ -31,11 +31,11 @@ Both team members must be able to explain every part of the system during the vi
 
 ## Current Milestone Tracker
 
-**Current Milestone:** Milestone 1 — **Completed & Committed** (all 10 containers healthy from clean start; all 3 PostgreSQL tables created). Waiting for `"next"` to begin Milestone 2.
+**Current Milestone:** Milestone 2 — **Completed & Committed** (real USGS earthquakes flow end-to-end from ingestor → staging → RabbitMQ → worker → PostgreSQL → FastAPI → web page with zero manual steps). Waiting for `"next"` to begin Milestone 3.
 
 - [x] **Milestone 0:** Repo layout, `CLAUDE.md`, `.env.example`, `docs/contracts.md` [both]
 - [x] **Milestone 1:** Docker Compose skeleton with all services, healthchecks, volumes, restart policies [Maham] & `db/schema.sql` [Hamza]
-- [ ] **Milestone 2:** Thin end-to-end slice (USGS only → staging → queue → 1 worker → Postgres → `GET /events` → plain page) [both]
+- [x] **Milestone 2:** Thin end-to-end slice (USGS only → staging → queue → 1 worker → Postgres → `GET /events` → plain page) [both]
 - [ ] **Milestone 3:** Full cleaning rules, `rejected_rows`, safe upsert, region polygons, severity levels + unit tests [Hamza]
 - [ ] **Milestone 4:** EONET adapter, CSV generator & inbox, 30-day backfill, 3 retries + dead-letter queue [Hamza]
 - [ ] **Milestone 5:** Redis publish, WebSocket, full UI with region tabs & citizen alerts, 4 worker replicas [Maham, Redis publish with Hamza]

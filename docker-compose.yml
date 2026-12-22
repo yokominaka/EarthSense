@@ -37,11 +37,11 @@ services:
     volumes:
       - ./monitoring/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 10s
       timeout: 5s
       retries: 6
-      start_period: 15s
+      start_period: 20s
 
   redis:
     image: redis:7.4.2-alpine
@@ -68,11 +68,11 @@ services:
       rabbitmq:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import os, sys, time; p='/tmp/ingestor_alive'; ok = os.path.isdir('/data/staging') and os.path.isdir('/data/csv_inbox') and os.path.exists(p) and (time.time()-os.path.getmtime(p)) < 60; sys.exit(0 if ok else 1)"]
+      test: ["CMD", "python", "-c", "import os, sys; pid=int(open('/var/run/crond.pid').read().strip()); os.kill(pid, 0); sys.exit(0 if os.path.isdir('/data/staging') and os.path.isdir('/data/csv_inbox') else 1)"]
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 15s
 
   worker:
     build: ./worker

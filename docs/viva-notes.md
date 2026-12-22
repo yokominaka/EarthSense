@@ -58,3 +58,24 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 1 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 2: Thin End-to-End USGS Slice
+
+### Key Concepts in Simple Words
+1. **Atomic staging (`write .tmp` then `os.replace()`):**
+   - If the ingestor wrote directly to the final `.geojson` filename and crashed halfway, a worker could read a half-written broken file. Writing to `.tmp` first and renaming makes the file appear instantaneously as a complete file.
+2. **Why `ingestor/entrypoint.sh` exports `/app/cron.env`:**
+   - Linux `cron` clears almost all environment variables before running scheduled jobs. Saving container env vars to `/app/cron.env` and sourcing it in `/etc/cron.d/earthsense` ensures every 5-minute run sees `POSTGRES_PASSWORD`, `RABBITMQ_HOST`, and `USGS_HOURLY_URL`.
+3. **Real bug caught & fixed (`rabbitmq-diagnostics ping` vs `check_port_connectivity`):**
+   - `ping` checks only that RabbitMQ's Erlang VM has started, which happens seconds *before* AMQP port `5672` accepts connections. Switching to `check_port_connectivity` guarantees downstream containers wait until port `5672` is truly open.
+4. **Manual acknowledgement LAST (`auto_ack=False`, `basic_ack` after `conn.commit()`):**
+   - With `prefetch_count=1`, a worker receives one batch, writes events and marks the batch `done` in one PostgreSQL transaction, and only calls `basic_ack` **after** the commit succeeds. If the worker dies mid-batch before acking, RabbitMQ redelivers the batch to another worker so no data is ever lost.
+5. **Read-only FastAPI connection (`conn.set_session(readonly=True)`):**
+   - Enforces separation of concerns: only workers write to PostgreSQL, while the API strictly reads from it.
+6. **Nginx `/api/` reverse proxy (`ui/nginx.conf`):**
+   - The browser loads HTML and calls `/api/events` on the exact same address (`http://localhost:8088`), while nginx forwards `/api/` internally to `http://api:8000/`. That avoids CORS issues and hides internal Docker hostnames from the browser.
+
+### Milestone 2 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*
