@@ -1,15 +1,19 @@
-"""EarthSense Worker (Milestone 3: full cleaning, rejects, safe upsert).
+"""EarthSense Worker (Milestone 4: USGS + EONET + CSV + 3 retries + DLQ).
 
 Cycle:
 1. Receive one batch message from RabbitMQ (prefetch_count = 1).
-2. Ensure batch row exists in PostgreSQL, mark status='processing', attempts + 1.
-3. Read raw staged file, normalize, and run full cleaning rules.
+2. Register/find the batch in PostgreSQL, mark status='processing', attempts + 1.
+3. Read raw staged file, normalize (usgs / eonet / csv_bulletin), and clean.
 4. In ONE transaction: upsert valid events, insert rejected_rows (replay-safe),
    and mark batch 'done' with rows_written and rows_rejected counts.
 5. Acknowledge RabbitMQ message LAST (after commit).
 
-If PostgreSQL is temporarily unavailable, wait with backoff and requeue
-without failing the batch.
+Failure rules (Section 6):
+- Transient PostgreSQL error: sleep with backoff and requeue (does NOT count
+  towards the 3 attempts and NEVER sends to the dead-letter queue).
+- Unreadable or unparseable file: retry; after MAX_BATCH_ATTEMPTS (3) publish
+  to `batches.dlq`, mark batch `failed`, and ack so other batches continue.
+- Bad row: never fails the batch; written to `rejected_rows`.
 """
 
 import json
@@ -23,6 +27,8 @@ from pathlib import Path
 import pika
 import psycopg2
 
+from csv_parser import parse_csv_bulletin
+from eonet_parser import parse_eonet_json
 from usgs_parser import parse_usgs_geojson
 
 logging.basicConfig(
@@ -32,6 +38,7 @@ logging.basicConfig(
 logging.getLogger("pika").setLevel(logging.WARNING)
 
 HEALTH_PORT = int(os.getenv("WORKER_METRICS_PORT", "8001"))
+MAX_BATCH_ATTEMPTS = int(os.getenv("MAX_BATCH_ATTEMPTS", "3"))
 DEMO_DELAY_SECONDS = float(os.getenv("DEMO_DELAY_SECONDS", "0"))
 
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
@@ -112,7 +119,6 @@ ON CONFLICT (source, event_id) DO UPDATE SET
 WHERE EXCLUDED.updated_at > events.updated_at;
 """
 
-# Matches unique expression index idx_rejected_rows_unique (batch_id, md5(raw_record), reason)
 INSERT_REJECT_SQL = """
 INSERT INTO rejected_rows (batch_id, source, raw_record, reason)
 VALUES (%(batch_id)s, %(source)s, %(raw_record)s, %(reason)s)
@@ -120,48 +126,84 @@ ON CONFLICT DO NOTHING;
 """
 
 
+def parse_staged_file(source: str, file_path: str, created_at: str) -> tuple[list[dict], list[dict]]:
+    """Read raw staged file and dispatch to the matching source adapter."""
+    text = Path(file_path).read_text(encoding="utf-8")
+
+    if source == "usgs":
+        return parse_usgs_geojson(json.loads(text))
+    if source == "eonet":
+        return parse_eonet_json(json.loads(text))
+    if source == "csv_bulletin":
+        return parse_csv_bulletin(text, created_at)
+
+    raise ValueError(f"Unsupported source: {source}")
+
+
+def start_batch_attempt(conn, source: str, file_path: str, created_at: str) -> tuple[int, int]:
+    """Ensure batch exists, mark processing, and increment attempts. Returns (batch_id, attempts)."""
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO batches (source, file_path, status, created_at)
+                VALUES (%s, %s, 'pending', %s)
+                ON CONFLICT (file_path) DO NOTHING
+                """,
+                (source, file_path, created_at),
+            )
+            cur.execute(
+                """
+                UPDATE batches
+                SET status = 'processing',
+                    attempts = attempts + 1,
+                    updated_at = NOW()
+                WHERE file_path = %s
+                RETURNING batch_id, attempts
+                """,
+                (file_path,),
+            )
+            batch_id, attempts = cur.fetchone()
+    return int(batch_id), int(attempts)
+
+
+def mark_batch_error(conn, batch_id: int, status: str, error_message: str) -> None:
+    """Update batch status to 'pending' (retry) or 'failed' (dead-lettered)."""
+    with conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE batches
+                SET status = %s,
+                    error_message = %s,
+                    updated_at = NOW()
+                WHERE batch_id = %s
+                """,
+                (status, error_message[:1000], batch_id),
+            )
+
+
 def process_batch(msg: dict) -> dict[str, int]:
+    """Process one batch end-to-end (returns summary dict). Raises on parse/file/DB error."""
     file_path = msg["file_path"]
     source = msg["source"]
     created_at = msg["created_at"]
 
     conn = get_db_connection()
     try:
-        # Step 1: register batch if ingestor couldn't reach Postgres, then mark processing
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO batches (source, file_path, status, created_at)
-                    VALUES (%s, %s, 'pending', %s)
-                    ON CONFLICT (file_path) DO NOTHING
-                    """,
-                    (source, file_path, created_at),
-                )
-                cur.execute(
-                    """
-                    UPDATE batches
-                    SET status = 'processing',
-                        attempts = attempts + 1,
-                        updated_at = NOW()
-                    WHERE file_path = %s
-                    RETURNING batch_id
-                    """,
-                    (file_path,),
-                )
-                batch_id = cur.fetchone()[0]
+        batch_id, attempts = start_batch_attempt(conn, source, file_path, created_at)
 
         if DEMO_DELAY_SECONDS > 0:
             time.sleep(DEMO_DELAY_SECONDS)
 
-        # Step 2: read raw staged file, normalize, and run cleaning rules
-        if source != "usgs":
-            raise ValueError(f"Source '{source}' is not implemented yet in Milestone 3")
+        try:
+            valid_events, rejected_rows = parse_staged_file(source, file_path, created_at)
+        except Exception as parse_exc:
+            # Attach batch_id and attempts so the RabbitMQ handler decides retry vs DLQ
+            parse_exc.batch_id = batch_id  # type: ignore[attr-defined]
+            parse_exc.attempts = attempts  # type: ignore[attr-defined]
+            raise
 
-        raw_data = json.loads(Path(file_path).read_text(encoding="utf-8"))
-        valid_events, rejected_rows = parse_usgs_geojson(raw_data)
-
-        # Step 3: upsert events, insert rejects, and mark batch done in ONE transaction
         rows_written = 0
         with conn:
             with conn.cursor() as cur:
@@ -189,8 +231,9 @@ def process_batch(msg: dict) -> dict[str, int]:
                 )
 
         logging.info(
-            "Batch %s (%s) done: valid=%d, written_or_updated=%d, rejected=%d",
+            "Batch %s [%s] (%s) done: valid=%d, written_or_updated=%d, rejected=%d",
             batch_id,
+            source,
             file_path,
             len(valid_events),
             rows_written,
@@ -205,21 +248,86 @@ def process_batch(msg: dict) -> dict[str, int]:
         conn.close()
 
 
+def publish_to_dlq(channel, payload: dict) -> None:
+    """Publish a permanently failed batch message to the durable dead-letter queue."""
+    channel.basic_publish(
+        exchange="",
+        routing_key=RABBITMQ_DLQ,
+        body=json.dumps(payload).encode("utf-8"),
+        properties=pika.BasicProperties(
+            delivery_mode=2,
+            content_type="application/json",
+        ),
+    )
+
+
 def handle_message(channel, method, properties, body: bytes) -> None:
     try:
         msg = json.loads(body.decode("utf-8"))
+        if not all(k in msg for k in ("file_path", "source", "created_at")):
+            raise ValueError("Queue message missing required keys (file_path, source, created_at)")
+    except Exception as exc:
+        logging.error("Malformed queue message sent straight to DLQ: %s", exc)
+        publish_to_dlq(channel, {"raw_body": body.decode("utf-8", errors="replace"), "error": str(exc)})
+        channel.basic_ack(delivery_tag=method.delivery_tag)
+        return
+
+    try:
         logging.info("Received batch message: %s", msg)
         process_batch(msg)
         # Ack LAST, only after database commit succeeds
         channel.basic_ack(delivery_tag=method.delivery_tag)
     except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
-        logging.warning("Transient PostgreSQL error; backing off and requeuing: %s", exc)
+        # Transient DB outage: back off and requeue without counting toward DLQ
+        logging.warning("Transient PostgreSQL error; backing off 5s and requeuing: %s", exc)
         time.sleep(5)
         channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
     except Exception as exc:
-        # Full 3-retry + DLQ handling is added in Milestone 4
-        logging.error("Failed to process batch message: %s", exc)
-        channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
+        batch_id = getattr(exc, "batch_id", None)
+        attempts = getattr(exc, "attempts", MAX_BATCH_ATTEMPTS)
+        err_text = f"{type(exc).__name__}: {exc}"
+
+        if attempts < MAX_BATCH_ATTEMPTS:
+            logging.warning(
+                "Batch %s failed attempt %d/%d (%s); requeuing...",
+                batch_id,
+                attempts,
+                MAX_BATCH_ATTEMPTS,
+                err_text,
+            )
+            if batch_id is not None:
+                try:
+                    conn = get_db_connection()
+                    try:
+                        mark_batch_error(conn, batch_id, "pending", err_text)
+                    finally:
+                        conn.close()
+                except Exception:
+                    pass
+            time.sleep(1)
+            channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
+        else:
+            logging.error(
+                "Batch %s failed %d/%d attempts (%s); sending to %s and marking failed.",
+                batch_id,
+                attempts,
+                MAX_BATCH_ATTEMPTS,
+                err_text,
+                RABBITMQ_DLQ,
+            )
+            dlq_payload = {**msg, "batch_id": batch_id, "attempts": attempts, "error": err_text}
+            publish_to_dlq(channel, dlq_payload)
+            if batch_id is not None:
+                try:
+                    conn = get_db_connection()
+                    try:
+                        mark_batch_error(conn, batch_id, "failed", err_text)
+                    finally:
+                        conn.close()
+                except Exception:
+                    pass
+            # Ack original message so it leaves batches.raw and other batches continue
+            channel.basic_ack(delivery_tag=method.delivery_tag)
 
 
 def consume_forever() -> None:

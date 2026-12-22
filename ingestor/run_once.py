@@ -1,12 +1,15 @@
-"""Short-lived ingestor run (Milestone 2: USGS hourly feed).
+"""Short-lived ingestor run (Milestone 4: USGS + backfill, NASA EONET, CSV inbox).
 
-Rule from spec:
+Rules from EarthSense_SPEC.md Section 5:
 - Fetch raw bytes untouched (never clean or transform here).
 - Write atomically via a .tmp file then rename into staging.
+- Move CSV files from CSV_INBOX_DIR into staging so each is taken once.
 - Best-effort INSERT into PostgreSQL `batches` (still stage & queue if Postgres is down).
 - Publish one persistent JSON message per batch to durable RabbitMQ queue `batches.raw`.
+- A failed source is logged and counted; the other sources still run.
 """
 
+import argparse
 import json
 import logging
 import os
@@ -25,10 +28,24 @@ logging.basicConfig(
 logging.getLogger("pika").setLevel(logging.WARNING)
 
 STAGING_DIR = Path(os.getenv("STAGING_DIR", "/data/staging"))
+CSV_INBOX_DIR = Path(os.getenv("CSV_INBOX_DIR", "/data/csv_inbox"))
+BACKFILL_MARKER = STAGING_DIR / ".usgs_backfill_done"
+
 USGS_HOURLY_URL = os.getenv(
     "USGS_HOURLY_URL",
     "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_hour.geojson",
 )
+USGS_BACKFILL_URL = os.getenv(
+    "USGS_BACKFILL_URL",
+    "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_month.geojson",
+)
+EONET_API_URL = os.getenv(
+    "EONET_API_URL",
+    "https://eonet.gsfc.nasa.gov/api/v3/events",
+)
+EONET_DAYS = os.getenv("EONET_DAYS", "30")
+EONET_LIMIT = os.getenv("EONET_LIMIT", "100")
+EONET_CATEGORIES = os.getenv("EONET_CATEGORIES", "wildfires,volcanoes,severeStorms")
 
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
 POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -42,6 +59,11 @@ RABBITMQ_USER = os.getenv("RABBITMQ_USER", "earthsense")
 RABBITMQ_PASSWORD = os.getenv("RABBITMQ_PASSWORD", "")
 RABBITMQ_QUEUE = os.getenv("RABBITMQ_QUEUE", "batches.raw")
 RABBITMQ_DLQ = os.getenv("RABBITMQ_DLQ", "batches.dlq")
+
+
+def utc_now_parts() -> tuple[str, str]:
+    now = datetime.now(timezone.utc)
+    return now.strftime("%Y-%m-%dT%H:%M:%SZ"), now.strftime("%Y-%m-%dT%H-%M-%SZ")
 
 
 def save_raw_atomically(source: str, filename: str, raw_bytes: bytes) -> str:
@@ -105,7 +127,6 @@ def publish_batch_message(file_path: str, source: str, created_at: str) -> None:
     }
     body = json.dumps(payload).encode("utf-8")
 
-    # Retry briefly in case RabbitMQ is finishing startup or restarting
     for attempt in range(1, 6):
         try:
             connection = pika.BlockingConnection(params)
@@ -136,30 +157,92 @@ def publish_batch_message(file_path: str, source: str, created_at: str) -> None:
             time.sleep(2)
 
 
-def ingest_usgs_hourly() -> None:
-    """Fetch the live USGS hourly GeoJSON feed, stage raw bytes, and queue a batch."""
-    now = datetime.now(timezone.utc)
-    created_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    stamp = now.strftime("%Y-%m-%dT%H-%M-%SZ")
-
-    logging.info("Fetching USGS hourly feed: %s", USGS_HOURLY_URL)
-    response = requests.get(USGS_HOURLY_URL, timeout=20)
-    response.raise_for_status()
-
-    filename = f"{stamp}_all_hour.geojson"
-    file_path = save_raw_atomically("usgs", filename, response.content)
-    logging.info("Staged %d raw bytes to %s", len(response.content), file_path)
-
-    register_batch_best_effort("usgs", file_path, created_at)
-    publish_batch_message(file_path, "usgs", created_at)
+def stage_and_queue(source: str, filename: str, raw_bytes: bytes) -> str:
+    """Save untouched raw bytes to staging, register best-effort, and publish queue message."""
+    created_at, _ = utc_now_parts()
+    file_path = save_raw_atomically(source, filename, raw_bytes)
+    logging.info("Staged %d raw bytes to %s", len(raw_bytes), file_path)
+    register_batch_best_effort(source, file_path, created_at)
+    publish_batch_message(file_path, source, created_at)
     logging.info("Published batch message for %s to %s", file_path, RABBITMQ_QUEUE)
+    return file_path
+
+
+def ingest_usgs_feed(url: str, suffix: str) -> None:
+    """Fetch a USGS GeoJSON feed untouched and queue it."""
+    _, stamp = utc_now_parts()
+    logging.info("Fetching USGS feed: %s", url)
+    response = requests.get(url, timeout=25)
+    response.raise_for_status()
+    stage_and_queue("usgs", f"{stamp}_{suffix}.geojson", response.content)
+
+
+def ingest_eonet() -> None:
+    """Fetch NASA EONET open events with strict limit/days/category parameters."""
+    _, stamp = utc_now_parts()
+    params = {
+        "status": "open",
+        "days": EONET_DAYS,
+        "limit": EONET_LIMIT,
+        "category": EONET_CATEGORIES,
+    }
+    logging.info("Fetching NASA EONET feed: %s params=%s", EONET_API_URL, params)
+    response = requests.get(EONET_API_URL, params=params, timeout=30)
+    response.raise_for_status()
+    stage_and_queue("eonet", f"{stamp}_eonet.json", response.content)
+
+
+def ingest_csv_inbox() -> int:
+    """Move each CSV file from CSV_INBOX_DIR into staging once and queue a batch."""
+    CSV_INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    csv_files = sorted(CSV_INBOX_DIR.glob("*.csv"))
+    if not csv_files:
+        logging.info("CSV inbox empty (%s)", CSV_INBOX_DIR)
+        return 0
+
+    count = 0
+    for csv_path in csv_files:
+        _, stamp = utc_now_parts()
+        raw_bytes = csv_path.read_bytes()
+        # Atomic copy-then-rename into staging volume, then remove from inbox volume
+        # (safe across separate Docker named volumes where os.rename raises EXDEV)
+        stage_and_queue("csv_bulletin", f"{stamp}_{csv_path.name}", raw_bytes)
+        csv_path.unlink()
+        logging.info("Moved inbox CSV %s into staging", csv_path.name)
+        count += 1
+
+    return count
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Run one EarthSense ingestor cycle.")
+    parser.add_argument("--backfill", action="store_true", help="Also run one-off 30-day USGS backfill if not yet done")
+    parser.add_argument("--csv-only", action="store_true", help="Only scan CSV inbox (skip external APIs)")
+    args = parser.parse_args()
+
+    if not args.csv_only:
+        if args.backfill and not BACKFILL_MARKER.exists():
+            try:
+                ingest_usgs_feed(USGS_BACKFILL_URL, "4.5_month_backfill")
+                BACKFILL_MARKER.touch()
+                logging.info("Marked 30-day USGS backfill complete (%s)", BACKFILL_MARKER)
+            except Exception as exc:
+                logging.error("USGS 30-day backfill failed: %s", exc)
+
+        try:
+            ingest_usgs_feed(USGS_HOURLY_URL, "all_hour")
+        except Exception as exc:
+            logging.error("USGS hourly fetch failed: %s", exc)
+
+        try:
+            ingest_eonet()
+        except Exception as exc:
+            logging.error("NASA EONET fetch failed: %s", exc)
+
     try:
-        ingest_usgs_hourly()
+        ingest_csv_inbox()
     except Exception as exc:
-        logging.error("USGS hourly fetch failed: %s", exc)
+        logging.error("CSV inbox scan failed: %s", exc)
 
 
 if __name__ == "__main__":

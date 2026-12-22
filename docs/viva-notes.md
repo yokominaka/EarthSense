@@ -100,3 +100,23 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 3 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 4: All Three Sources, Backfill, Retries & Dead-Letter Queue
+
+### Key Concepts in Simple Words
+1. **Why we always pass `status`, `days`, `limit`, and `category` to NASA EONET:**
+   - Without query parameters, EONET returns tens of thousands of historical events (huge JSON file that slows down or crashes downloads). Limiting to open events in the last 30 days keeps each fetch fast and small.
+2. **Why EONET sets `updated_at = max(latest_geometry_date, closed)`:**
+   - When an ongoing wildfire ends, NASA sets the `closed` timestamp without necessarily adding a new geometry point. Using the later of the two dates guarantees closing an event has a strictly newer `updated_at` so our safe upsert updates its status from `open` to `closed`.
+3. **Why CSV bulletins use the batch's `created_at` as `updated_at` (never `NOW()`):**
+   - CSV bulletins have no `updated` column of their own. If a worker used `NOW()`, then replaying the exact same CSV file 5 minutes later would look "newer" and needlessly overwrite rows and publish fake Redis updates. Using the batch's fixed `created_at` keeps replays 100% idempotent.
+4. **Why moving CSV files from `/data/csv_inbox` to `/data/staging` copies to `.tmp`, renames, then deletes:**
+   - `csv_inbox_data` and `staging_data` are two separate Docker named volumes. A direct `os.rename()` across separate volumes fails with `EXDEV (Invalid cross-device link)`. Copying to `.tmp`, calling `os.replace()` inside staging, and deleting from the inbox is both atomic for workers and ensures each CSV is ingested only once.
+5. **Two very different failure paths in the worker:**
+   - **Transient outage (PostgreSQL down):** sleep with backoff and requeue (`attempts` is **not** incremented, **nothing** goes to `batches.dlq`). When Postgres returns, workers catch up cleanly.
+   - **Poison / corrupt file (bad JSON, missing file, bad CSV header):** increment `attempts`; after 3 failed attempts, publish to `batches.dlq`, mark `batches.status = 'failed'`, and **ack** the original message so it stops blocking healthy batches behind it.
+
+### Milestone 4 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*
