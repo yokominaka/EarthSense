@@ -31,7 +31,7 @@ Both team members must be able to explain every part of the system during the vi
 
 ## Current Milestone Tracker
 
-**Current Milestone:** Milestone 5 — **Completed & Committed** (post-commit Redis publish, FastAPI `WS /ws`, full citizen web dashboard with region tabs, 9-lamp severity meter, detail panel, and citizen alerts, scaled to 4 worker replicas). Waiting for `"next"` to begin Milestone 6.
+**Current Milestone:** Milestone 6 — **Completed & Committed** (worker `/metrics`, ingestor Pushgateway, Prometheus Docker DNS discovery + RabbitMQ per-queue scraping, Grafana file-provisioned slate health dashboard + all 3 alerts `WorkerDown`, `QueueBacklog`, `DeadLetterGrowing` verified firing and clearing live). Waiting for `"next"` to begin Milestone 7.
 
 - [x] **Milestone 0:** Repo layout, `CLAUDE.md`, `.env.example`, `docs/contracts.md` [both]
 - [x] **Milestone 1:** Docker Compose skeleton with all services, healthchecks, volumes, restart policies [Maham] & `db/schema.sql` [Hamza]
@@ -39,7 +39,7 @@ Both team members must be able to explain every part of the system during the vi
 - [x] **Milestone 3:** Full cleaning rules, `rejected_rows`, safe upsert, region polygons, severity levels + unit tests [Hamza]
 - [x] **Milestone 4:** EONET adapter, CSV generator & inbox, 30-day backfill, 3 retries + dead-letter queue [Hamza]
 - [x] **Milestone 5:** Redis publish, WebSocket, full UI with region tabs & citizen alerts, 4 worker replicas [Maham, Redis publish with Hamza]
-- [ ] **Milestone 6:** Worker metrics, Pushgateway, Prometheus, Grafana dashboards & alerts [Maham, worker metrics with Hamza]
+- [x] **Milestone 6:** Worker metrics, Pushgateway, Prometheus, Grafana dashboards & alerts [Maham, worker metrics with Hamza]
 - [ ] **Milestone 7:** Demo scripts in `tools/` for all 5 viva demos + `docs/demo.md` [both]
 - [ ] **Milestone 8:** Hardening, clean-clone test (`docker compose down -v && docker compose up`), final `README.md` [both]
 

@@ -142,3 +142,23 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 5 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 6: Metrics, Pushgateway, Prometheus, Grafana & Alerts
+
+### Key Concepts in Simple Words
+1. **Why workers are scraped by Prometheus while the ingestor pushes to Pushgateway:**
+   - Workers stay running 24/7, so Prometheus can pull `http://<worker>:8001/metrics` every 15 seconds.
+   - The ingestor's `run_once.py` is **short-lived** (runs via cron for ~2 seconds and exits). Prometheus would almost always miss it during a 15-second scrape! Instead, `run_once.py` pushes its metrics (`ingestor_last_run_timestamp`, `ingestor_batches_published`, `ingestor_fetch_failures`) to **Pushgateway**, which holds them until Prometheus scrapes it.
+2. **How Prometheus finds all 4 worker replicas automatically (`dns_sd_configs`):**
+   - Docker Compose registers all 4 worker replica IPs under the single DNS name `worker`. Prometheus uses `dns_sd_configs` (`names: ["worker"]`, `port: 8001`) to discover every running replica automatically without hardcoding container names or IPs.
+3. **Why `WorkerDown` uses `(count(up{job="worker"} == 1) or vector(0)) < 4` instead of `up == 0`:**
+   - When a worker replica stops, Docker removes its IP from DNS discovery. Prometheus simply stops scraping it rather than seeing `up == 0`! Counting healthy workers and comparing `< 4` (with `or vector(0)` in case all 4 stop) catches missing replicas reliably.
+4. **Why we scrape RabbitMQ at `/metrics/per-object`:**
+   - RabbitMQ's default `/metrics` endpoint aggregates queue metrics across all queues to save cardinality. `/metrics/per-object` exposes exact per-queue series (`rabbitmq_queue_messages{queue="batches.raw"}` and `rabbitmq_queue_messages{queue="batches.dlq"}`), which our `QueueBacklog` and `DeadLetterGrowing` alerts need.
+5. **Why Grafana datasource, dashboard, and alerts are provisioned from files:**
+   - Everything lives in Git under `monitoring/grafana/`. After `docker compose down -v` or on a fresh laptop clone, Grafana starts with the Prometheus datasource, 12-panel health dashboard, and all 3 alerts ready on the very first boot—zero manual clicking required.
+
+### Milestone 6 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*

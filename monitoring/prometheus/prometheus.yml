@@ -1,11 +1,31 @@
-# Starter Prometheus config for Milestone 1.
-# Worker DNS discovery, RabbitMQ per-queue metrics, and Pushgateway jobs
-# will be wired up in Milestone 6.
+# EarthSense Prometheus Configuration (Milestone 6)
+# Scrapes every 15 seconds:
+# - All worker replicas discovered dynamically via Docker DNS (`worker:8001`)
+# - RabbitMQ per-queue metrics (`/metrics/per-object` on port 15692)
+# - Pushgateway metrics pushed by the short-lived cron ingestor
 
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 scrape_configs:
   - job_name: "prometheus"
     static_configs:
       - targets: ["localhost:9090"]
+
+  - job_name: "worker"
+    dns_sd_configs:
+      - names: ["worker"]
+        type: "A"
+        port: 8001
+        refresh_interval: 10s
+
+  - job_name: "rabbitmq"
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: ["rabbitmq:15692"]
+
+  - job_name: "pushgateway"
+    honor_labels: true
+    static_configs:
+      - targets: ["pushgateway:9091"]

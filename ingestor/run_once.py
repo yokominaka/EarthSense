@@ -1,12 +1,12 @@
-"""Short-lived ingestor run (Milestone 4: USGS + backfill, NASA EONET, CSV inbox).
+"""Short-lived ingestor run (Milestone 6: USGS + backfill, EONET, CSV inbox + Pushgateway).
 
-Rules from EarthSense_SPEC.md Section 5:
+Rules from EarthSense_SPEC.md Section 5 & Section 9:
 - Fetch raw bytes untouched (never clean or transform here).
 - Write atomically via a .tmp file then rename into staging.
 - Move CSV files from CSV_INBOX_DIR into staging so each is taken once.
 - Best-effort INSERT into PostgreSQL `batches` (still stage & queue if Postgres is down).
 - Publish one persistent JSON message per batch to durable RabbitMQ queue `batches.raw`.
-- A failed source is logged and counted; the other sources still run.
+- Push short-lived run metrics to Prometheus Pushgateway and exit.
 """
 
 import argparse
@@ -20,6 +20,7 @@ from pathlib import Path
 import pika
 import psycopg2
 import requests
+from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
 
 logging.basicConfig(
     level=logging.INFO,
@@ -46,6 +47,7 @@ EONET_API_URL = os.getenv(
 EONET_DAYS = os.getenv("EONET_DAYS", "30")
 EONET_LIMIT = os.getenv("EONET_LIMIT", "100")
 EONET_CATEGORIES = os.getenv("EONET_CATEGORIES", "wildfires,volcanoes,severeStorms")
+PUSHGATEWAY_URL = os.getenv("PUSHGATEWAY_URL", "http://pushgateway:9091")
 
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
 POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -139,7 +141,7 @@ def publish_batch_message(file_path: str, source: str, created_at: str) -> None:
                     routing_key=RABBITMQ_QUEUE,
                     body=body,
                     properties=pika.BasicProperties(
-                        delivery_mode=2,  # persistent across broker restarts
+                        delivery_mode=2,
                         content_type="application/json",
                     ),
                 )
@@ -204,8 +206,6 @@ def ingest_csv_inbox() -> int:
     for csv_path in csv_files:
         _, stamp = utc_now_parts()
         raw_bytes = csv_path.read_bytes()
-        # Atomic copy-then-rename into staging volume, then remove from inbox volume
-        # (safe across separate Docker named volumes where os.rename raises EXDEV)
         stage_and_queue("csv_bulletin", f"{stamp}_{csv_path.name}", raw_bytes)
         csv_path.unlink()
         logging.info("Moved inbox CSV %s into staging", csv_path.name)
@@ -214,35 +214,85 @@ def ingest_csv_inbox() -> int:
     return count
 
 
+def push_metrics(published: dict[str, int], failures: dict[str, int]) -> None:
+    """Push short-lived ingestor metrics (Contract 5) to Prometheus Pushgateway."""
+    registry = CollectorRegistry()
+    last_run = Gauge(
+        "ingestor_last_run_timestamp",
+        "Unix timestamp of the last completed ingestor run",
+        registry=registry,
+    )
+    batches_pub = Gauge(
+        "ingestor_batches_published",
+        "Number of batches published during the last ingestor run",
+        ["source"],
+        registry=registry,
+    )
+    fetch_fail = Gauge(
+        "ingestor_fetch_failures",
+        "Number of failed source fetches during the last ingestor run",
+        ["source"],
+        registry=registry,
+    )
+
+    last_run.set(time.time())
+    for src in ("usgs", "eonet", "csv_bulletin"):
+        batches_pub.labels(source=src).set(published.get(src, 0))
+        fetch_fail.labels(source=src).set(failures.get(src, 0))
+
+    try:
+        push_to_gateway(PUSHGATEWAY_URL, job="ingestor", registry=registry, timeout=5)
+        logging.info(
+            "Pushed ingestor metrics to %s (published=%s, failures=%s)",
+            PUSHGATEWAY_URL,
+            published,
+            failures,
+        )
+    except Exception as exc:
+        logging.warning("Could not push metrics to Pushgateway (%s): %s", PUSHGATEWAY_URL, exc)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run one EarthSense ingestor cycle.")
     parser.add_argument("--backfill", action="store_true", help="Also run one-off 30-day USGS backfill if not yet done")
     parser.add_argument("--csv-only", action="store_true", help="Only scan CSV inbox (skip external APIs)")
     args = parser.parse_args()
 
+    published = {"usgs": 0, "eonet": 0, "csv_bulletin": 0}
+    failures = {"usgs": 0, "eonet": 0, "csv_bulletin": 0}
+
     if not args.csv_only:
         if args.backfill and not BACKFILL_MARKER.exists():
             try:
                 ingest_usgs_feed(USGS_BACKFILL_URL, "4.5_month_backfill")
                 BACKFILL_MARKER.touch()
+                published["usgs"] += 1
                 logging.info("Marked 30-day USGS backfill complete (%s)", BACKFILL_MARKER)
             except Exception as exc:
+                failures["usgs"] += 1
                 logging.error("USGS 30-day backfill failed: %s", exc)
 
         try:
             ingest_usgs_feed(USGS_HOURLY_URL, "all_hour")
+            published["usgs"] += 1
         except Exception as exc:
+            failures["usgs"] += 1
             logging.error("USGS hourly fetch failed: %s", exc)
 
         try:
             ingest_eonet()
+            published["eonet"] += 1
         except Exception as exc:
+            failures["eonet"] += 1
             logging.error("NASA EONET fetch failed: %s", exc)
 
     try:
-        ingest_csv_inbox()
+        published["csv_bulletin"] += ingest_csv_inbox()
     except Exception as exc:
+        failures["csv_bulletin"] += 1
         logging.error("CSV inbox scan failed: %s", exc)
+
+    push_metrics(published, failures)
 
 
 if __name__ == "__main__":

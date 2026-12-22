@@ -1,14 +1,14 @@
-"""EarthSense Worker (Milestone 5: USGS + EONET + CSV + DLQ + Redis live publish).
+"""EarthSense Worker (Milestone 6: full pipeline + Prometheus /metrics).
 
 Cycle:
 1. Receive one batch message from RabbitMQ (prefetch_count = 1).
-2. Register/find the batch in PostgreSQL, mark status='processing', attempts + 1.
-3. Read raw staged file, normalize (usgs / eonet / csv_bulletin), and clean.
-4. In ONE transaction: check previous severity, upsert valid events, insert
+2. Mark worker_busy = 1 and start timer.
+3. Register/find the batch in PostgreSQL, mark status='processing', attempts + 1.
+4. Read raw staged file, normalize (usgs / eonet / csv_bulletin), and clean.
+5. In ONE transaction: check previous severity, upsert valid events, insert
    rejected_rows (replay-safe), and mark batch 'done' with counts.
-5. ONLY AFTER commit: publish one JSON message per actually inserted or updated
-   row to Redis channel `events.changed`. (Replays change 0 rows -> 0 messages.)
-6. Acknowledge RabbitMQ message LAST.
+6. ONLY AFTER commit: publish changed rows to Redis `events.changed`.
+7. Update Prometheus metrics and acknowledge RabbitMQ message LAST.
 """
 
 import json
@@ -23,6 +23,7 @@ from pathlib import Path
 import pika
 import psycopg2
 import redis
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
 from csv_parser import parse_csv_bulletin
 from eonet_parser import parse_eonet_json
@@ -34,7 +35,7 @@ logging.basicConfig(
 )
 logging.getLogger("pika").setLevel(logging.WARNING)
 
-HEALTH_PORT = int(os.getenv("WORKER_METRICS_PORT", "8001"))
+METRICS_PORT = int(os.getenv("WORKER_METRICS_PORT", "8001"))
 MAX_BATCH_ATTEMPTS = int(os.getenv("MAX_BATCH_ATTEMPTS", "3"))
 DEMO_DELAY_SECONDS = float(os.getenv("DEMO_DELAY_SECONDS", "0"))
 
@@ -55,14 +56,60 @@ REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
 REDIS_CHANNEL = os.getenv("REDIS_CHANNEL", "events.changed")
 
+# --- Prometheus Metrics (Contract 5 in docs/contracts.md) ---
+BATCHES_PROCESSED = Counter(
+    "batches_processed_total",
+    "Total batches successfully processed by this worker",
+    ["source"],
+)
+BATCHES_FAILED = Counter(
+    "batches_failed_total",
+    "Total batches permanently failed and sent to dead-letter queue",
+    ["source"],
+)
+BATCH_PROCESSING_SECONDS = Histogram(
+    "batch_processing_seconds",
+    "Time spent processing a single batch in seconds",
+    ["source"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
+)
+ROWS_WRITTEN = Counter(
+    "rows_written_total",
+    "Total event rows inserted or revised in PostgreSQL",
+    ["source"],
+)
+ROWS_REJECTED = Counter(
+    "rows_rejected_total",
+    "Total invalid rows recorded in rejected_rows",
+    ["source", "reason"],
+)
+WORKER_BUSY = Gauge(
+    "worker_busy",
+    "1 while the worker is actively processing a batch, 0 when idle",
+)
 
-class HealthHandler(BaseHTTPRequestHandler):
+# Pre-initialize zero baselines so Prometheus rate() works on the very first batch
+WORKER_BUSY.set(0)
+for _src in ("usgs", "eonet", "csv_bulletin"):
+    BATCHES_PROCESSED.labels(source=_src)
+    BATCHES_FAILED.labels(source=_src)
+    ROWS_WRITTEN.labels(source=_src)
+
+
+class WorkerHTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"status":"ok"}')
+        elif self.path == "/metrics":
+            payload = generate_latest()
+            self.send_response(200)
+            self.send_header("Content-Type", CONTENT_TYPE_LATEST)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
         else:
             self.send_response(404)
             self.end_headers()
@@ -71,11 +118,11 @@ class HealthHandler(BaseHTTPRequestHandler):
         return
 
 
-def start_health_server() -> None:
-    server = HTTPServer(("0.0.0.0", HEALTH_PORT), HealthHandler)
+def start_metrics_server() -> None:
+    server = HTTPServer(("0.0.0.0", METRICS_PORT), WorkerHTTPHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    logging.info("Worker health server listening on port %d", HEALTH_PORT)
+    logging.info("Worker health & Prometheus /metrics server listening on port %d", METRICS_PORT)
 
 
 def get_db_connection():
@@ -201,16 +248,17 @@ def publish_redis_changes(changes: list[dict]) -> None:
         pipe.execute()
         logging.info("Published %d event change(s) to Redis channel '%s'", len(changes), REDIS_CHANNEL)
     except Exception as exc:
-        # DB is already committed; browsers will catch up via REST reload on reconnect
         logging.warning("Could not publish %d change(s) to Redis: %s", len(changes), exc)
 
 
 def process_batch(msg: dict) -> dict[str, int]:
-    """Process one batch end-to-end and publish committed changes to Redis."""
+    """Process one batch end-to-end, publish committed changes to Redis, and update metrics."""
     file_path = msg["file_path"]
     source = msg["source"]
     created_at = msg["created_at"]
 
+    start_ts = time.perf_counter()
+    WORKER_BUSY.set(1)
     conn = get_db_connection()
     changes: list[dict] = []
     try:
@@ -227,10 +275,10 @@ def process_batch(msg: dict) -> dict[str, int]:
             raise
 
         rows_written = 0
+        new_rejects: list[dict] = []
         with conn:
             with conn.cursor() as cur:
                 for rec in valid_events:
-                    # Check existing row first so we know "new" vs "revised" and previous severity
                     cur.execute(
                         "SELECT severity_level FROM events WHERE source = %s AND event_id = %s",
                         (rec["source"], rec["event_id"]),
@@ -246,7 +294,6 @@ def process_batch(msg: dict) -> dict[str, int]:
                     if returned is not None:
                         rows_written += 1
                         event_pk = int(returned[0])
-                        # Matches Contract 3 in docs/contracts.md
                         changes.append(
                             {
                                 "event_id": rec["event_id"],
@@ -268,6 +315,8 @@ def process_batch(msg: dict) -> dict[str, int]:
                 for rej in rejected_rows:
                     rej["batch_id"] = batch_id
                     cur.execute(INSERT_REJECT_SQL, rej)
+                    if cur.rowcount > 0:
+                        new_rejects.append(rej)
 
                 cur.execute(
                     """
@@ -285,11 +334,21 @@ def process_batch(msg: dict) -> dict[str, int]:
         # Publish to Redis ONLY after the PostgreSQL transaction has committed
         publish_redis_changes(changes)
 
+        # Record Prometheus metrics after commit
+        elapsed = time.perf_counter() - start_ts
+        BATCH_PROCESSING_SECONDS.labels(source=source).observe(elapsed)
+        BATCHES_PROCESSED.labels(source=source).inc()
+        if rows_written > 0:
+            ROWS_WRITTEN.labels(source=source).inc(rows_written)
+        for rej in new_rejects:
+            ROWS_REJECTED.labels(source=source, reason=rej["reason"]).inc()
+
         logging.info(
-            "Batch %s [%s] (%s) done: valid=%d, written_or_updated=%d, rejected=%d",
+            "Batch %s [%s] (%s) done in %.2fs: valid=%d, written_or_updated=%d, rejected=%d",
             batch_id,
             source,
             file_path,
+            elapsed,
             len(valid_events),
             rows_written,
             len(rejected_rows),
@@ -300,6 +359,7 @@ def process_batch(msg: dict) -> dict[str, int]:
             "rows_rejected": len(rejected_rows),
         }
     finally:
+        WORKER_BUSY.set(0)
         conn.close()
 
 
@@ -323,6 +383,7 @@ def handle_message(channel, method, properties, body: bytes) -> None:
             raise ValueError("Queue message missing required keys (file_path, source, created_at)")
     except Exception as exc:
         logging.error("Malformed queue message sent straight to DLQ: %s", exc)
+        BATCHES_FAILED.labels(source="unknown").inc()
         publish_to_dlq(channel, {"raw_body": body.decode("utf-8", errors="replace"), "error": str(exc)})
         channel.basic_ack(delivery_tag=method.delivery_tag)
         return
@@ -339,6 +400,7 @@ def handle_message(channel, method, properties, body: bytes) -> None:
     except Exception as exc:
         batch_id = getattr(exc, "batch_id", None)
         attempts = getattr(exc, "attempts", MAX_BATCH_ATTEMPTS)
+        source = str(msg.get("source") or "unknown")
         err_text = f"{type(exc).__name__}: {exc}"
 
         if attempts < MAX_BATCH_ATTEMPTS:
@@ -369,6 +431,7 @@ def handle_message(channel, method, properties, body: bytes) -> None:
                 err_text,
                 RABBITMQ_DLQ,
             )
+            BATCHES_FAILED.labels(source=source).inc()
             dlq_payload = {**msg, "batch_id": batch_id, "attempts": attempts, "error": err_text}
             publish_to_dlq(channel, dlq_payload)
             if batch_id is not None:
@@ -412,7 +475,7 @@ def consume_forever() -> None:
 
 
 def main() -> None:
-    start_health_server()
+    start_metrics_server()
     consume_forever()
 
 
