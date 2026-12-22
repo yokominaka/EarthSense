@@ -31,7 +31,7 @@ Both team members must be able to explain every part of the system during the vi
 
 ## Current Milestone Tracker
 
-**Current Milestone:** Milestone 7 — **Completed & Committed** (all 5 one-command viva demo scripts in `tools/` plus `docs/demo.md` runbook created and verified live). Waiting for `"next"` to begin Milestone 8 (final hardening, clean-clone test, and complete README).
+**Current Milestone:** Milestone 8 — **Completed & Verified** (hardening, complete `README.md`, fresh-clone clean test, and all 5 viva demos verified). All milestones (0–8) are done!
 
 - [x] **Milestone 0:** Repo layout, `CLAUDE.md`, `.env.example`, `docs/contracts.md` [both]
 - [x] **Milestone 1:** Docker Compose skeleton with all services, healthchecks, volumes, restart policies [Maham] & `db/schema.sql` [Hamza]
@@ -41,7 +41,7 @@ Both team members must be able to explain every part of the system during the vi
 - [x] **Milestone 5:** Redis publish, WebSocket, full UI with region tabs & citizen alerts, 4 worker replicas [Maham, Redis publish with Hamza]
 - [x] **Milestone 6:** Worker metrics, Pushgateway, Prometheus, Grafana dashboards & alerts [Maham, worker metrics with Hamza]
 - [x] **Milestone 7:** Demo scripts in `tools/` for all 5 viva demos + `docs/demo.md` [both]
-- [ ] **Milestone 8:** Hardening, clean-clone test (`docker compose down -v && docker compose up`), final `README.md` [both]
+- [x] **Milestone 8:** Hardening, clean-clone test (`docker compose down -v && docker compose up`), final `README.md` [both]
 
 ## Key Project Documents
 

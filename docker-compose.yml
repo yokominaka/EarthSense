@@ -60,7 +60,11 @@ services:
     build: ./ingestor
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-change_me_rabbitmq}
     volumes:
       - staging_data:${STAGING_DIR:-/data/staging}
       - csv_inbox_data:${CSV_INBOX_DIR:-/data/csv_inbox}
@@ -78,8 +82,11 @@ services:
     build: ./worker
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-change_me_rabbitmq}
       DEMO_DELAY_SECONDS: ${DEMO_DELAY_SECONDS:-0}
     volumes:
       - staging_data:${STAGING_DIR:-/data/staging}
@@ -105,7 +112,10 @@ services:
     build: ./api
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_postgres}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:

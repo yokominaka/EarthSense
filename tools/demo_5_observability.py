@@ -38,11 +38,16 @@ def main() -> None:
     poison_name = f"demo5_poison_{stamp}.json"
     healthy_name = f"demo5_healthy_{stamp}.csv"
     healthy_id = f"PK-HEALTHY-{stamp}"
-    worker_to_stop = "earthsense-worker-4"
+
+    # Discover a running worker container dynamically so this works from any clone folder name
+    worker_ids = [c.strip() for c in compose("ps", "-q", "worker").stdout.splitlines() if c.strip()]
+    if not worker_ids:
+        raise RuntimeError("No running worker containers found!")
+    worker_to_stop = run_cmd(["docker", "inspect", "-f", "{{.Name}}", worker_ids[-1]]).stdout.strip().lstrip("/")
 
     try:
         # Step 1: Drop corrupt poison file + healthy batch + stop 1 worker
-        print("\n-> Dropping corrupt JSON poison file + healthy batch behind it, and stopping worker-4...")
+        print(f"\n-> Dropping corrupt JSON poison file + healthy batch behind it, and stopping {worker_to_stop}...")
         run_in_ingestor(
             f"""
 from run_once import stage_and_queue

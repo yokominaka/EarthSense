@@ -179,3 +179,19 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 7 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 8: Hardening, Fresh Clone & Final Viva Readiness
+
+### Key Hardening Details
+1. **Dynamic worker lookup in `demo_5_observability.py`:**
+   - Instead of hardcoding `earthsense-worker-4`, Demo 5 discovers a running worker container with `docker compose ps -q worker`, so it works cleanly regardless of what directory name the grader clones the repo into.
+2. **Fresh-clone-safe `env_file` (`required: false`) in `docker-compose.yml`:**
+   - Even if someone runs `docker compose up` straight after `git clone` without creating `.env` first, every service starts with matching safe defaults—while `.env` still overrides everything cleanly whenever present.
+3. **Swap-and-Explain Checklist for Hamza & Maham:**
+   - **Hamza should practice explaining:** Redis pub/sub (`events.changed`), FastAPI `WS /ws` + nginx `Upgrade` proxy, browser reconnect + REST reload, Prometheus `dns_sd_configs`, and Grafana file provisioning (`alerts.yml`, `earthsense-health.json`).
+   - **Maham should practice explaining:** atomic `.tmp` + rename staging, why `ingestor` skips Postgres dependency, the 5-step cleaning order (`m` → `km` before range checks, `6371` threshold), ray-casting polygons, safe upsert `WHERE EXCLUDED.updated_at > events.updated_at`, `rejected_rows` `md5` unique index, and transient DB requeue vs 3-attempt DLQ.
+
+### Milestone 8 Final Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*
