@@ -1,19 +1,14 @@
-"""EarthSense Worker (Milestone 4: USGS + EONET + CSV + 3 retries + DLQ).
+"""EarthSense Worker (Milestone 5: USGS + EONET + CSV + DLQ + Redis live publish).
 
 Cycle:
 1. Receive one batch message from RabbitMQ (prefetch_count = 1).
 2. Register/find the batch in PostgreSQL, mark status='processing', attempts + 1.
 3. Read raw staged file, normalize (usgs / eonet / csv_bulletin), and clean.
-4. In ONE transaction: upsert valid events, insert rejected_rows (replay-safe),
-   and mark batch 'done' with rows_written and rows_rejected counts.
-5. Acknowledge RabbitMQ message LAST (after commit).
-
-Failure rules (Section 6):
-- Transient PostgreSQL error: sleep with backoff and requeue (does NOT count
-  towards the 3 attempts and NEVER sends to the dead-letter queue).
-- Unreadable or unparseable file: retry; after MAX_BATCH_ATTEMPTS (3) publish
-  to `batches.dlq`, mark batch `failed`, and ack so other batches continue.
-- Bad row: never fails the batch; written to `rejected_rows`.
+4. In ONE transaction: check previous severity, upsert valid events, insert
+   rejected_rows (replay-safe), and mark batch 'done' with counts.
+5. ONLY AFTER commit: publish one JSON message per actually inserted or updated
+   row to Redis channel `events.changed`. (Replays change 0 rows -> 0 messages.)
+6. Acknowledge RabbitMQ message LAST.
 """
 
 import json
@@ -21,11 +16,13 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pika
 import psycopg2
+import redis
 
 from csv_parser import parse_csv_bulletin
 from eonet_parser import parse_eonet_json
@@ -53,6 +50,10 @@ RABBITMQ_USER = os.getenv("RABBITMQ_USER", "earthsense")
 RABBITMQ_PASSWORD = os.getenv("RABBITMQ_PASSWORD", "")
 RABBITMQ_QUEUE = os.getenv("RABBITMQ_QUEUE", "batches.raw")
 RABBITMQ_DLQ = os.getenv("RABBITMQ_DLQ", "batches.dlq")
+
+REDIS_HOST = os.getenv("REDIS_HOST", "redis")
+REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+REDIS_CHANNEL = os.getenv("REDIS_CHANNEL", "events.changed")
 
 
 class HealthHandler(BaseHTTPRequestHandler):
@@ -88,6 +89,10 @@ def get_db_connection():
     )
 
 
+def format_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 UPSERT_EVENT_SQL = """
 INSERT INTO events (
     source, event_id, category, region, title,
@@ -116,7 +121,8 @@ ON CONFLICT (source, event_id) DO UPDATE SET
     quality_flag   = EXCLUDED.quality_flag,
     batch_id       = EXCLUDED.batch_id,
     ingested_at    = NOW()
-WHERE EXCLUDED.updated_at > events.updated_at;
+WHERE EXCLUDED.updated_at > events.updated_at
+RETURNING id;
 """
 
 INSERT_REJECT_SQL = """
@@ -183,13 +189,30 @@ def mark_batch_error(conn, batch_id: int, status: str, error_message: str) -> No
             )
 
 
+def publish_redis_changes(changes: list[dict]) -> None:
+    """Publish committed event changes to Redis channel `events.changed` (Contract 3)."""
+    if not changes:
+        return
+    try:
+        r = redis.Redis(host=REDIS_HOST, port=REDIS_PORT, socket_connect_timeout=3)
+        pipe = r.pipeline()
+        for msg in changes:
+            pipe.publish(REDIS_CHANNEL, json.dumps(msg))
+        pipe.execute()
+        logging.info("Published %d event change(s) to Redis channel '%s'", len(changes), REDIS_CHANNEL)
+    except Exception as exc:
+        # DB is already committed; browsers will catch up via REST reload on reconnect
+        logging.warning("Could not publish %d change(s) to Redis: %s", len(changes), exc)
+
+
 def process_batch(msg: dict) -> dict[str, int]:
-    """Process one batch end-to-end (returns summary dict). Raises on parse/file/DB error."""
+    """Process one batch end-to-end and publish committed changes to Redis."""
     file_path = msg["file_path"]
     source = msg["source"]
     created_at = msg["created_at"]
 
     conn = get_db_connection()
+    changes: list[dict] = []
     try:
         batch_id, attempts = start_batch_attempt(conn, source, file_path, created_at)
 
@@ -199,7 +222,6 @@ def process_batch(msg: dict) -> dict[str, int]:
         try:
             valid_events, rejected_rows = parse_staged_file(source, file_path, created_at)
         except Exception as parse_exc:
-            # Attach batch_id and attempts so the RabbitMQ handler decides retry vs DLQ
             parse_exc.batch_id = batch_id  # type: ignore[attr-defined]
             parse_exc.attempts = attempts  # type: ignore[attr-defined]
             raise
@@ -208,10 +230,40 @@ def process_batch(msg: dict) -> dict[str, int]:
         with conn:
             with conn.cursor() as cur:
                 for rec in valid_events:
+                    # Check existing row first so we know "new" vs "revised" and previous severity
+                    cur.execute(
+                        "SELECT severity_level FROM events WHERE source = %s AND event_id = %s",
+                        (rec["source"], rec["event_id"]),
+                    )
+                    existing = cur.fetchone()
+                    change_type = "new" if existing is None else "revised"
+                    prev_severity = existing[0] if existing is not None else None
+
                     rec["batch_id"] = batch_id
                     cur.execute(UPSERT_EVENT_SQL, rec)
-                    if cur.rowcount > 0:
+                    returned = cur.fetchone()
+
+                    if returned is not None:
                         rows_written += 1
+                        event_pk = int(returned[0])
+                        # Matches Contract 3 in docs/contracts.md
+                        changes.append(
+                            {
+                                "event_id": rec["event_id"],
+                                "id": event_pk,
+                                "source": rec["source"],
+                                "region": rec["region"],
+                                "category": rec["category"],
+                                "title": rec["title"],
+                                "severity_level": rec["severity_level"],
+                                "previous_severity_level": prev_severity,
+                                "size_value": rec["size_value"],
+                                "size_unit": rec["size_unit"],
+                                "event_time": format_utc(rec["event_time"]),
+                                "status": rec["status"],
+                                "change": change_type,
+                            }
+                        )
 
                 for rej in rejected_rows:
                     rej["batch_id"] = batch_id
@@ -229,6 +281,9 @@ def process_batch(msg: dict) -> dict[str, int]:
                     """,
                     (rows_written, len(rejected_rows), batch_id),
                 )
+
+        # Publish to Redis ONLY after the PostgreSQL transaction has committed
+        publish_redis_changes(changes)
 
         logging.info(
             "Batch %s [%s] (%s) done: valid=%d, written_or_updated=%d, rejected=%d",
@@ -275,10 +330,9 @@ def handle_message(channel, method, properties, body: bytes) -> None:
     try:
         logging.info("Received batch message: %s", msg)
         process_batch(msg)
-        # Ack LAST, only after database commit succeeds
+        # Ack LAST, only after database commit and Redis publish
         channel.basic_ack(delivery_tag=method.delivery_tag)
     except (psycopg2.OperationalError, psycopg2.InterfaceError) as exc:
-        # Transient DB outage: back off and requeue without counting toward DLQ
         logging.warning("Transient PostgreSQL error; backing off 5s and requeuing: %s", exc)
         time.sleep(5)
         channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
@@ -326,7 +380,6 @@ def handle_message(channel, method, properties, body: bytes) -> None:
                         conn.close()
                 except Exception:
                     pass
-            # Ack original message so it leaves batches.raw and other batches continue
             channel.basic_ack(delivery_tag=method.delivery_tag)
 
 

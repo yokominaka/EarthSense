@@ -89,7 +89,7 @@ services:
       redis:
         condition: service_healthy
     deploy:
-      replicas: ${WORKER_REPLICAS:-1}
+      replicas: ${WORKER_REPLICAS:-4}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
       interval: 15s
@@ -126,6 +126,8 @@ services:
     volumes:
       - ./ui/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./ui/index.html:/usr/share/nginx/html/index.html:ro
+      - ./ui/styles.css:/usr/share/nginx/html/styles.css:ro
+      - ./ui/app.js:/usr/share/nginx/html/app.js:ro
     depends_on:
       api:
         condition: service_healthy

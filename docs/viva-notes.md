@@ -120,3 +120,25 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 4 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 5: Live Updates (Redis + WebSocket), Full Citizen UI & 4 Replicas
+
+### Key Concepts in Simple Words
+1. **Why workers publish to Redis ONLY AFTER `conn.commit()`:**
+   - If a worker published to Redis *before* committing and PostgreSQL rolled back (or crashed), browsers would show a "phantom" earthquake that doesn't exist in the database—and clicking it would return HTTP 404! Publishing after commit guarantees every live WebSocket push is already safely stored.
+2. **Why we check `previous_severity_level` before upserting and use `RETURNING id`:**
+   - Checking the existing row tells us whether the event is `"new"` or `"revised"` and what its previous severity level was (needed by the browser to fire the `Upgraded` alert when a revision crosses into levels 7–9).
+   - `RETURNING id` only returns a row when PostgreSQL actually inserted or updated (not when `WHERE EXCLUDED.updated_at > events.updated_at` skipped a replay). That guarantees batch replays publish **0** Redis messages.
+3. **Why the browser reloads via REST (`GET /events`) after a WebSocket reconnect:**
+   - Redis pub/sub is fire-and-forget—it does not replay messages that arrived while a browser was offline. Reloading from PostgreSQL via REST on reconnect guarantees no citizen misses an earthquake during a brief network drop.
+4. **Why Citizen Alerts (`BigQuake`, `Swarm`, `Upgraded`) only trigger for events from the last 24 hours:**
+   - At startup we backfill 30 days of M4.5+ USGS history (~500 quakes). Without the 24-hour filter, loading old earthquakes from two weeks ago would flood the screen with dozens of fake "BigQuake" banners.
+5. **Accessibility of the 9-lamp severity meter & color discipline:**
+   - The **count** of lit lamps (1 to 9) conveys severity even for colorblind users, and red/yellow/green are reserved strictly for severity (never used for connection badges or buttons).
+6. **Why nginx needs `Upgrade` and `proxy_read_timeout 3600s` for `/ws`:**
+   - WebSockets start as HTTP/1.1 and upgrade to a persistent two-way connection. Without `proxy_http_version 1.1` and `Upgrade`/`Connection` headers, nginx rejects the handshake; without a longer `proxy_read_timeout`, nginx closes idle WebSockets every 60 seconds.
+
+### Milestone 5 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*

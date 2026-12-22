@@ -1,22 +1,30 @@
-"""EarthSense FastAPI service (Milestone 2: read-only REST + healthcheck).
+"""EarthSense FastAPI service (Milestone 5: REST + Redis subscriber + WebSocket).
 
 Implements Contract 4 from docs/contracts.md:
 - GET /health
 - GET /events?region=&days=30
 - GET /events/{id}
-
-WebSocket live updates (WS /ws) are added in Milestone 5.
+- WS  /ws (forwards every JSON message from Redis channel `events.changed`)
 """
 
+import asyncio
+import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
 import redis
-from fastapi import FastAPI, HTTPException, Query
+import redis.asyncio as aioredis
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [api] %(levelname)s %(message)s",
+)
 
 POSTGRES_HOST = os.getenv("POSTGRES_HOST", "postgres")
 POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
@@ -26,10 +34,66 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
 
 REDIS_HOST = os.getenv("REDIS_HOST", "redis")
 REDIS_PORT = int(os.getenv("REDIS_PORT", "6379"))
+REDIS_CHANNEL = os.getenv("REDIS_CHANNEL", "events.changed")
 
 VALID_REGIONS = ("Pakistan", "Afghanistan", "India", "China", "World")
 
-app = FastAPI(title="EarthSense API", version="0.2.0")
+# Active WebSocket clients connected to /ws
+active_clients: set[WebSocket] = set()
+
+
+async def broadcast_text(message_text: str) -> None:
+    """Push a JSON text message to every connected WebSocket client."""
+    if not active_clients:
+        return
+    dead: list[WebSocket] = []
+    for ws in list(active_clients):
+        try:
+            await ws.send_text(message_text)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        active_clients.discard(ws)
+
+
+async def redis_subscriber_loop() -> None:
+    """Listen to Redis channel `events.changed` forever, reconnecting on errors."""
+    while True:
+        client = aioredis.Redis(host=REDIS_HOST, port=REDIS_PORT, decode_responses=True)
+        pubsub = client.pubsub()
+        try:
+            await pubsub.subscribe(REDIS_CHANNEL)
+            logging.info("Subscribed to Redis channel '%s'", REDIS_CHANNEL)
+            async for message in pubsub.listen():
+                if message.get("type") == "message":
+                    await broadcast_text(str(message["data"]))
+        except asyncio.CancelledError:
+            await pubsub.unsubscribe(REDIS_CHANNEL)
+            await client.aclose()
+            raise
+        except Exception as exc:
+            logging.warning("Redis subscriber error (%s); reconnecting in 2s...", exc)
+            try:
+                await client.aclose()
+            except Exception:
+                pass
+            await asyncio.sleep(2)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    task = asyncio.create_task(redis_subscriber_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="EarthSense API", version="0.5.0", lifespan=lifespan)
 
 
 def get_db_connection():
@@ -122,7 +186,6 @@ def list_events(
     conn = get_db_connection()
     try:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
-            # Count events per region in the same window for the UI tab badges
             cur.execute(
                 """
                 SELECT region, COUNT(*) AS cnt
@@ -141,7 +204,6 @@ def list_events(
                 total_world += cnt
             counts_by_region["World"] = total_world
 
-            # Fetch events (World returns all regions)
             if selected_region == "World":
                 cur.execute(
                     """
@@ -220,3 +282,19 @@ def get_event(event_pk: int) -> dict[str, Any]:
     result = serialize_event(row, include_meta=True)
     result["nearby_24h_count"] = nearby_count
     return result
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket) -> None:
+    await websocket.accept()
+    active_clients.add(websocket)
+    logging.info("WebSocket client connected (total=%d)", len(active_clients))
+    try:
+        while True:
+            # Wait for any client message or disconnect signal
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        active_clients.discard(websocket)
+        logging.info("WebSocket client disconnected (total=%d)", len(active_clients))

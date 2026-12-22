@@ -18,6 +18,7 @@ EarthSense fetches live earthquake and natural-event data from three sources (US
 - **Milestone 2 (Done):** Thin end-to-end USGS pipeline — cron ingestor stages raw hourly GeoJSON files and queues `batches.raw`, worker upserts into PostgreSQL and acks last, FastAPI serves `/health` and `/events`, and nginx serves the live earthquake table at `http://localhost:8088`.
 - **Milestone 3 (Done):** Full data cleaning engine (`worker/cleaner.py`), coarse country polygons (`worker/regions.py`), 9-level severity scale, replay-safe `rejected_rows` logging, and 16 passing unit tests (`tests/`).
 - **Milestone 4 (Done):** All three sources live — USGS hourly + one-off 30-day M4.5+ backfill, NASA EONET adapter (latest geometry, non-Point centre flagging, close-as-revision), seeded CSV bulletin generator (`tools/make_bulletin.py`) + inbox scanner, 3-retry dead-letter queue (`batches.dlq`), and 20 passing unit tests.
+- **Milestone 5 (Done):** Live delivery & scaling — workers publish committed changes to Redis `events.changed`, FastAPI streams `WS /ws`, full citizen dashboard (`http://localhost:8088`) with region tabs, 9-lamp severity meter, "may change" badges, detail panel, citizen alerts (`BigQuake`, `Swarm`, `Upgraded`), automatic reconnect + REST reload, and **4 worker replicas** sharing `batches.raw`.
 
 ## Quick Start (Current Milestone)
 
