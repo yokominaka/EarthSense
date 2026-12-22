@@ -79,3 +79,24 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 2 Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## Milestone 3: Full Cleaning Rules, Polygons, Severity & Unit Tests
+
+### Key Concepts in Simple Words
+1. **The "Fix / Flag / Reject" Golden Rule (never guess silently):**
+   - **Fix** only when the right answer is 100% certain (e.g., `18000 m` → `18 km`; trimming `"  chitral  "` → `"Chitral"`).
+   - **Flag** when a row is still useful to citizens, but something had to be assumed or left blank (e.g., `missing_depth` on a quake, `assumed_timezone` for missing bulletin timezone, `inferred_depth_unit` for `18000` with no unit, `ambiguous_depth_unit` for `18` with no unit).
+   - **Reject** when a value is impossible (`latitude = 95.2`, `magnitude = 15.0`, `31/02/2026`). A rejected row goes to `rejected_rows` and **never** blocks the rest of its batch from finishing `done`.
+2. **Why unit conversion happens BEFORE range checks:**
+   - Depth range is `-10` to `800 km`. A valid depth reported as `18000 m` would fail the `<= 800` check if we validated before converting `m` → `km` (`18 km`).
+3. **Why `6371` is the magic number for missing depth units:**
+   - Earth's mean radius is `6,371 km`. A depth of `18000 km` is physically impossible (deeper than the entire Earth!), so it must be metres (`18 km`, flagged `inferred_depth_unit`). A value like `18` could plausibly be `18 km` OR `18 m`, so we refuse to guess: `depth_km = NULL`, flagged `ambiguous_depth_unit`.
+4. **Why coarse polygons instead of bounding-box rectangles for `region`:**
+   - Pakistan, Afghanistan, India, and China meet at diagonal mountain borders. Rectangles overlap massively (Kabul/Jalalabad would look like Pakistan, Lahore would look like India). Simple ray-casting polygons separate all four cleanly in ~15 lines of plain Python with zero GIS dependencies.
+5. **Why `NULL` depth is flagged on earthquakes, but NOT on wildfires:**
+   - Every earthquake happens at a depth underground, so missing depth is a data-quality gap (`missing_depth`). Wildfires happen on the surface, so having no depth is completely normal.
+
+### Milestone 3 Viva Practice Questions
+*(Answers will be refined here after you reply in chat!)*

@@ -16,6 +16,7 @@ EarthSense fetches live earthquake and natural-event data from three sources (US
 - **Milestone 0 (Done):** Repository layout, working rules (`CLAUDE.md`), `.env.example`, and approved shared contracts (`docs/contracts.md`).
 - **Milestone 1 (Done):** Full 10-service `docker-compose.yml` skeleton (pinned versions, healthchecks, named volumes, restart policies) and `db/schema.sql` creating `batches`, `events`, and `rejected_rows` automatically on first boot.
 - **Milestone 2 (Done):** Thin end-to-end USGS pipeline — cron ingestor stages raw hourly GeoJSON files and queues `batches.raw`, worker upserts into PostgreSQL and acks last, FastAPI serves `/health` and `/events`, and nginx serves the live earthquake table at `http://localhost:8088`.
+- **Milestone 3 (Done):** Full data cleaning engine (`worker/cleaner.py`), coarse country polygons (`worker/regions.py`), 9-level severity scale, replay-safe `rejected_rows` logging, and 16 passing unit tests (`tests/`).
 
 ## Quick Start (Current Milestone)
 

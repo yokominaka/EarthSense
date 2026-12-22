@@ -4,6 +4,8 @@ WORKDIR /app
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY regions.py /app/regions.py
+COPY cleaner.py /app/cleaner.py
 COPY usgs_parser.py /app/usgs_parser.py
 COPY main.py /app/main.py
 

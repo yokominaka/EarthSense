@@ -1,10 +1,11 @@
-"""EarthSense Worker (Milestone 2: USGS slice).
+"""EarthSense Worker (Milestone 3: full cleaning, rejects, safe upsert).
 
 Cycle:
 1. Receive one batch message from RabbitMQ (prefetch_count = 1).
 2. Ensure batch row exists in PostgreSQL, mark status='processing', attempts + 1.
-3. Read raw staged file and normalize USGS events.
-4. In ONE transaction: upsert events safely and mark batch 'done'.
+3. Read raw staged file, normalize, and run full cleaning rules.
+4. In ONE transaction: upsert valid events, insert rejected_rows (replay-safe),
+   and mark batch 'done' with rows_written and rows_rejected counts.
 5. Acknowledge RabbitMQ message LAST (after commit).
 
 If PostgreSQL is temporarily unavailable, wait with backoff and requeue
@@ -111,8 +112,15 @@ ON CONFLICT (source, event_id) DO UPDATE SET
 WHERE EXCLUDED.updated_at > events.updated_at;
 """
 
+# Matches unique expression index idx_rejected_rows_unique (batch_id, md5(raw_record), reason)
+INSERT_REJECT_SQL = """
+INSERT INTO rejected_rows (batch_id, source, raw_record, reason)
+VALUES (%(batch_id)s, %(source)s, %(raw_record)s, %(reason)s)
+ON CONFLICT DO NOTHING;
+"""
 
-def process_batch(msg: dict) -> None:
+
+def process_batch(msg: dict) -> dict[str, int]:
     file_path = msg["file_path"]
     source = msg["source"]
     created_at = msg["created_at"]
@@ -146,43 +154,53 @@ def process_batch(msg: dict) -> None:
         if DEMO_DELAY_SECONDS > 0:
             time.sleep(DEMO_DELAY_SECONDS)
 
-        # Step 2: read raw staged file and normalize
+        # Step 2: read raw staged file, normalize, and run cleaning rules
         if source != "usgs":
-            raise ValueError(f"Source '{source}' is not implemented yet in Milestone 2")
+            raise ValueError(f"Source '{source}' is not implemented yet in Milestone 3")
 
         raw_data = json.loads(Path(file_path).read_text(encoding="utf-8"))
-        records = parse_usgs_geojson(raw_data)
+        valid_events, rejected_rows = parse_usgs_geojson(raw_data)
 
-        # Step 3: upsert events and mark batch done in ONE atomic transaction
+        # Step 3: upsert events, insert rejects, and mark batch done in ONE transaction
         rows_written = 0
         with conn:
             with conn.cursor() as cur:
-                for rec in records:
+                for rec in valid_events:
                     rec["batch_id"] = batch_id
                     cur.execute(UPSERT_EVENT_SQL, rec)
                     if cur.rowcount > 0:
                         rows_written += 1
+
+                for rej in rejected_rows:
+                    rej["batch_id"] = batch_id
+                    cur.execute(INSERT_REJECT_SQL, rej)
 
                 cur.execute(
                     """
                     UPDATE batches
                     SET status = 'done',
                         rows_written = %s,
-                        rows_rejected = 0,
+                        rows_rejected = %s,
                         error_message = NULL,
                         updated_at = NOW()
                     WHERE batch_id = %s
                     """,
-                    (rows_written, batch_id),
+                    (rows_written, len(rejected_rows), batch_id),
                 )
 
         logging.info(
-            "Batch %s (%s) done: parsed=%d, written_or_updated=%d",
+            "Batch %s (%s) done: valid=%d, written_or_updated=%d, rejected=%d",
             batch_id,
             file_path,
-            len(records),
+            len(valid_events),
             rows_written,
+            len(rejected_rows),
         )
+        return {
+            "batch_id": batch_id,
+            "rows_written": rows_written,
+            "rows_rejected": len(rejected_rows),
+        }
     finally:
         conn.close()
 
