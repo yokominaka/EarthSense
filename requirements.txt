@@ -1,0 +1,23 @@
+# EarthSense — Consolidated Python Requirements (pinned versions)
+#
+# Note:
+# - Docker automatically installs each service's own requirements.txt during
+#   `docker compose up --build` (ingestor/, worker/, api/).
+# - The 5 viva demo scripts in `tools/` use only Python's standard library,
+#   so you do NOT need to run `pip install` on your laptop just to run demos.
+# - Run `pip install -r requirements.txt` only if you want to run or edit
+#   service code locally in a Python virtual environment outside Docker.
+
+# --- Web API & HTTP Clients (api, ingestor) ---
+fastapi==0.115.6
+uvicorn==0.34.0
+websockets==14.1
+requests==2.32.3
+
+# --- Queue, Database & Pub/Sub Clients (ingestor, worker, api) ---
+pika==1.3.2
+psycopg2-binary==2.9.10
+redis==5.2.1
+
+# --- Prometheus Metrics (ingestor, worker) ---
+prometheus-client==0.21.1
