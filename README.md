@@ -163,9 +163,6 @@ Rule: **Fix** only when certain, **Flag** when partly useful, **Reject** when im
 - **`batches`** — One row per staged raw file (`batch_id` PK, `source`, `file_path` UNIQUE, `status`, `attempts`, `rows_written`, `rows_rejected`, `error_message`, `created_at`, `updated_at`). If PostgreSQL is down during ingestion, the worker creates the missing row later with `INSERT ... ON CONFLICT (file_path) DO NOTHING`.
 - **`events`** — One row per natural event (`id` PK, `UNIQUE (source, event_id)`, `CHECK` safety nets on `latitude`, `longitude`, `depth_km`, `severity_level`, `region`, `source`, plus indexes `(region, event_time DESC)` and `(event_time DESC)`). Safe upsert uses `WHERE EXCLUDED.updated_at > events.updated_at` so newer revisions replace older ones while replays and older revisions change 0 rows. For CSV bulletins, `updated_at` is the batch's `created_at` from the queue message (never `NOW()`).
 - **`rejected_rows`** — Audit log of impossible rows (`id` PK, `batch_id` FK, `source`, `raw_record`, `reason`, `rejected_at`). Uses a unique index on `(batch_id, md5(raw_record), reason)` with `ON CONFLICT DO NOTHING` so replaying a batch leaves `rejected_rows` counts unchanged.
-
-Full contract definitions live in [docs/contracts.md](docs/contracts.md).
-
 ---
 
 ## Alerts & How to Trigger Them
@@ -179,20 +176,6 @@ Full contract definitions live in [docs/contracts.md](docs/contracts.md).
 - **WorkerDown:** `(count(up{job="worker"} == 1) or vector(0)) < 4` for `30s`. Trigger by stopping any worker container (`docker stop <worker>`).
 - **QueueBacklog:** `(rabbitmq_queue_messages{queue="batches.raw"} or vector(0)) > 20` for `60s`. Trigger with `python tools/demo_4_decoupling.py`.
 - **DeadLetterGrowing:** `(rabbitmq_queue_messages{queue="batches.dlq"} or vector(0)) > 0` for `30s`. Trigger with `python tools/demo_5_observability.py`.
-
----
-
-## The Five Viva Demos
-
-Full runbook with viva talking points: [docs/demo.md](docs/demo.md).
-
-| # | Demo | Command | What It Proves |
-|---|---|---|---|
-| 1 | **Scaling** | `python tools/demo_1_scaling.py` | 50 batches with 1 worker vs 4 workers (~3.5–4× faster); Grafana throughput lights up |
-| 2 | **Fault tolerance** | `python tools/demo_2_fault_tolerance.py` | `docker kill` a worker mid-batch → RabbitMQ redelivers → another worker finishes (`attempts = 2`) |
-| 3 | **Idempotency** | `python tools/demo_3_idempotency.py` | Replay leaves `events` & `rejected_rows` counts unchanged; newer revision upgrades live; older revision ignored |
-| 4 | **Decoupling** | `python tools/demo_4_decoupling.py` | Stop Postgres → staging & queue grow + `QueueBacklog` fires → restart Postgres → workers drain queue with 0 dead-letters |
-| 5 | **Observability** | `python tools/demo_5_observability.py` | Corrupt file fails 3 tries → `batches.dlq` while healthy batch succeeds; `DeadLetterGrowing` & `WorkerDown` fire and clear |
 
 ---
 
@@ -212,5 +195,3 @@ Full runbook with viva talking points: [docs/demo.md](docs/demo.md).
 |---|---|---|
 | **Hamza Naseer** | 2025-AI-411 | Ingestor (cron + backfill + CSV inbox), staging volume, RabbitMQ & dead-letter queue, worker pool & adapters (`usgs`, `eonet`, `csv_bulletin`), PostgreSQL schema (`db/schema.sql`), cleaning engine & region polygons, unit tests |
 | **Maham Abid** | 2025-AI-372 | Redis pub/sub integration, FastAPI REST + WebSocket service, EarthSense citizen web dashboard (Vite + GSAP + Fuse.js + Lenis + nginx, Neo-Swiss × AccuWeather theme), Prometheus DNS discovery, Grafana provisioned dashboard & alerts, Docker Compose stack |
-
-Both team members can run and explain every component of the system (see [docs/viva-notes.md](docs/viva-notes.md) and [docs/demo.md](docs/demo.md)).
