@@ -11,6 +11,7 @@ Steps:
    overwrite the newer M5.8 row.
 """
 
+from datetime import datetime, timedelta, timezone
 import time
 
 from demo_helpers import UI_PORT, psql_query, run_in_ingestor, wait_for_queue_empty
@@ -27,6 +28,9 @@ def main() -> None:
     print(f"Tip: Keep http://localhost:{UI_PORT} open on the Pakistan tab to watch the live upgrade!")
     stamp = int(time.time())
     event_id = f"PK-IDEM-{stamp}"
+    now_pkt = datetime.now(timezone.utc) + timedelta(hours=5)
+    today_date = now_pkt.strftime("%d/%m/%Y")
+    now_time = now_pkt.strftime("%H:%M:%S")
 
     before = table_counts()
     print(f"Before demo        -> events={before[0]}, rejected_rows={before[1]}")
@@ -37,8 +41,8 @@ def main() -> None:
 from run_once import stage_and_queue
 raw = (
     "bulletin_id,place,date,time,time_zone,latitude,longitude,depth,depth_unit,magnitude,magnitude_scale,status\\n"
-    "{event_id},41 km NW of Chitral,22/12/2026,15:15:00,PKT,35.85,71.78,18,km,5.4,ML,preliminary\\n"
-    "{event_id}-BAD,Bad Quake,22/12/2026,15:15:00,PKT,35.85,71.78,18,km,15.0,ML,preliminary\\n"
+    "{event_id},41 km NW of Chitral,{today_date},{now_time},PKT,35.85,71.78,18,km,5.4,ML,preliminary\\n"
+    "{event_id}-BAD,Bad Quake,{today_date},{now_time},PKT,35.85,71.78,18,km,15.0,ML,preliminary\\n"
 ).encode("utf-8")
 print(stage_and_queue("csv_bulletin", "demo3_v1_{stamp}.csv", raw))
 """
@@ -73,7 +77,7 @@ publish_batch_message("{f1}", "csv_bulletin", "2020-01-01T00:00:00Z")
 from run_once import stage_and_queue
 raw = (
     "bulletin_id,place,date,time,time_zone,latitude,longitude,depth,depth_unit,magnitude,magnitude_scale,status\\n"
-    "{event_id},41 km NW of Chitral,22/12/2026,15:15:00,PKT,35.85,71.78,18,km,5.8,ML,reviewed\\n"
+    "{event_id},41 km NW of Chitral,{today_date},{now_time},PKT,35.85,71.78,18,km,5.8,ML,reviewed\\n"
 ).encode("utf-8")
 stage_and_queue("csv_bulletin", "demo3_v2_newer_{stamp}.csv", raw)
 """
@@ -92,7 +96,7 @@ stage_and_queue("csv_bulletin", "demo3_v2_newer_{stamp}.csv", raw)
 from run_once import save_raw_atomically, publish_batch_message
 raw = (
     "bulletin_id,place,date,time,time_zone,latitude,longitude,depth,depth_unit,magnitude,magnitude_scale,status\\n"
-    "{event_id},Old Overwrite Attempt,22/12/2026,15:15:00,PKT,35.85,71.78,18,km,3.9,ML,preliminary\\n"
+    "{event_id},Old Overwrite Attempt,{today_date},{now_time},PKT,35.85,71.78,18,km,3.9,ML,preliminary\\n"
 ).encode("utf-8")
 path = save_raw_atomically("csv_bulletin", "demo3_v3_older_{stamp}.csv", raw)
 publish_batch_message(path, "csv_bulletin", "2020-01-01T00:00:00Z")

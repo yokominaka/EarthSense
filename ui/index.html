@@ -3,80 +3,220 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EarthSense — Live Earthquakes &amp; Natural Events</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <title>EarthSense — Live Seismic &amp; Natural-Event Telemetry</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
 </head>
 <body>
-  <div class="page">
-    <header class="topbar">
-      <div class="brand">
-        <h1>EarthSense</h1>
-        <p>Live earthquakes and natural events (last 30 days)</p>
+  <!-- Custom Neo-Swiss Art Reticle Cursor -->
+  <div id="custom-cursor" class="art-cursor" aria-hidden="true">
+    <span class="art-cursor-ring"></span>
+    <span class="art-cursor-dot"></span>
+  </div>
+
+  <!-- Styled Top Progress Loading Bar (analytics & fetch feedback) -->
+  <div id="loading-bar" class="loading-bar" aria-hidden="true">
+    <div class="loading-bar-track">
+      <div id="loading-bar-fill" class="loading-bar-fill"></div>
+    </div>
+    <div class="loading-bar-readout mono">
+      <span id="loading-bar-label">SYNCING TELEMETRY</span>
+      <span id="loading-bar-pct">0%</span>
+    </div>
+  </div>
+
+  <!-- Clean Welcome Card Overlay (shown once per session, reopenable anytime) -->
+  <div id="welcome-overlay" class="welcome-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+    <div class="welcome-card">
+      <div class="welcome-card-top">
+        <span class="mono welcome-kicker">EARTHSENSE // LIVE TELEMETRY v2.0</span>
+        <button id="welcome-close-x" class="retro-btn retro-btn-ghost mono" type="button" aria-label="Close welcome card">ESC ×</button>
       </div>
-      <div id="live-pill" class="live-pill disconnected" role="status">
-        <span class="live-dot"></span>
-        <span id="live-label">Connecting...</span>
+
+      <h1 id="welcome-title" class="welcome-headline">
+        REAL-TIME SEISMIC &amp; NATURAL EVENT MONITOR
+      </h1>
+
+      <p class="welcome-lead">
+        Live earthquakes, wildfires, volcanoes, and regional seismic bulletins across
+        <strong>Pakistan, Afghanistan, India, China</strong>, and the <strong>World</strong>—cleaned
+        by a 4-worker pipeline and streamed live over WebSockets.
+      </p>
+
+      <div class="welcome-grid">
+        <div class="welcome-cell">
+          <span class="mono cell-label">PIPELINE HEALTH</span>
+          <span id="welcome-health" class="mono cell-val">CHECKING...</span>
+        </div>
+        <div class="welcome-cell">
+          <span class="mono cell-label">DATA SOURCES</span>
+          <span class="mono cell-val">USGS · NASA EONET · CSV</span>
+        </div>
+        <div class="welcome-cell">
+          <span class="mono cell-label">SHORTCUTS</span>
+          <span class="mono cell-val">/ SEARCH · 1–5 REGIONS · ↑↓ HOP</span>
+        </div>
+      </div>
+
+      <div class="welcome-actions">
+        <button id="welcome-enter-btn" class="retro-btn retro-btn-primary tilt-btn" type="button">
+          <span class="tilt-btn-inner">
+            <span>ENTER LIVE FEED</span>
+            <span class="mono" aria-hidden="true">→</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Neo-Swiss Editorial Shell -->
+  <div class="shell">
+    <!-- Clean Top Header Bar (zero pills, zero noisy analytics clutter) -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <a href="#top" class="wordmark" id="brand-wordmark">
+          <span class="wordmark-mark" aria-hidden="true"></span>
+          <span>EARTHSENSE</span>
+        </a>
+        <div id="live-status" class="live-status mono" role="status">
+          <span class="live-pulse"></span>
+          <span id="live-label">CONNECTING</span>
+        </div>
+      </div>
+
+      <form id="search-form" class="search-bar" role="search" autocomplete="off">
+        <label for="search-input" class="sr-only">Fuzzy search events</label>
+        <span class="search-prefix mono" aria-hidden="true">/</span>
+        <input
+          id="search-input"
+          type="text"
+          placeholder="Search place, typo, M5+, shallow, usgs..."
+          spellcheck="false"
+        />
+        <button id="search-clear" class="search-clear mono hidden" type="button" aria-label="Clear search">CLR</button>
+        <button id="search-submit" class="retro-btn retro-btn-accent tilt-btn search-submit mono" type="submit">
+          <span class="tilt-btn-inner">FIND</span>
+        </button>
+      </form>
+
+      <div class="topbar-right">
+        <div id="live-clock" class="live-clock mono" title="Current UTC and PKT time">--:-- UTC | --:-- PKT</div>
+        <button id="welcome-reopen-btn" class="retro-btn retro-btn-ghost mono" type="button" title="Open Welcome Card">INFO</button>
       </div>
     </header>
 
-    <nav class="tabs" id="region-tabs" aria-label="Region filter">
-      <button class="tab-btn active" data-region="Pakistan" type="button">
-        Pakistan <span class="tab-count" id="count-Pakistan">0</span>
-      </button>
-      <button class="tab-btn" data-region="Afghanistan" type="button">
-        Afghanistan <span class="tab-count" id="count-Afghanistan">0</span>
-      </button>
-      <button class="tab-btn" data-region="India" type="button">
-        India <span class="tab-count" id="count-India">0</span>
-      </button>
-      <button class="tab-btn" data-region="China" type="button">
-        China <span class="tab-count" id="count-China">0</span>
-      </button>
-      <button class="tab-btn" data-region="World" type="button">
-        World <span class="tab-count" id="count-World">0</span>
-      </button>
+    <!-- Region Navigation with GSAP Flip Selection-Hop Indicator -->
+    <nav class="region-nav" aria-label="Region tabs">
+      <div class="region-tabs" id="region-tabs">
+        <button class="region-tab active" data-region="Pakistan" data-key="1" type="button">
+          <span class="tab-hop-bg" id="tab-hop-bg" aria-hidden="true"></span>
+          <span class="tab-name">Pakistan</span>
+          <span class="tab-num mono" id="count-Pakistan">0</span>
+        </button>
+        <button class="region-tab" data-region="Afghanistan" data-key="2" type="button">
+          <span class="tab-name">Afghanistan</span>
+          <span class="tab-num mono" id="count-Afghanistan">0</span>
+        </button>
+        <button class="region-tab" data-region="India" data-key="3" type="button">
+          <span class="tab-name">India</span>
+          <span class="tab-num mono" id="count-India">0</span>
+        </button>
+        <button class="region-tab" data-region="China" data-key="4" type="button">
+          <span class="tab-name">China</span>
+          <span class="tab-num mono" id="count-China">0</span>
+        </button>
+        <button class="region-tab" data-region="World" data-key="5" type="button">
+          <span class="tab-name">World</span>
+          <span class="tab-num mono" id="count-World">0</span>
+        </button>
+      </div>
+
+      <div class="region-controls">
+        <button id="refresh-btn" class="retro-btn retro-btn-ghost mono" type="button" title="Reload from REST API">
+          SYNC ↻
+        </button>
+      </div>
     </nav>
 
-    <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
+    <!-- Active Citizen Alert Strip (hidden when none; retro scramble headline on live arrival) -->
+    <section id="alert-strip" class="alert-strip hidden" role="alert" aria-live="assertive"></section>
 
+    <!-- AccuWeather-Style Editorial Region Snapshot (clean 3-cell Swiss bar, no clutter) -->
+    <section class="snapshot-grid" aria-label="Region outlook">
+      <div class="snapshot-cell">
+        <span class="mono cell-label" id="snapshot-region-label">PAKISTAN · 30-DAY WINDOW</span>
+        <div class="snapshot-metric">
+          <span id="odo-region-count" class="odo-host mono metric-big">0</span>
+          <span class="metric-unit">RECORDED EVENTS</span>
+        </div>
+      </div>
+      <div class="snapshot-cell">
+        <span class="mono cell-label">PEAK MAGNITUDE (WINDOW)</span>
+        <div class="snapshot-metric">
+          <span id="odo-peak-mag" class="odo-host mono metric-big">0.0</span>
+          <span class="metric-unit" id="peak-mag-sub">STRONGEST QUAKE</span>
+        </div>
+      </div>
+      <div class="snapshot-cell snapshot-spark-cell">
+        <div class="spark-head">
+          <span class="mono cell-label">24H ACTIVITY PULSE</span>
+          <span id="spark-24h-total" class="mono spark-total">0 IN 24H</span>
+        </div>
+        <svg id="activity-sparkline" class="sparkline" viewBox="0 0 240 44" preserveAspectRatio="none" aria-label="24-hour event frequency sparkline"></svg>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Editorial Workspace -->
     <main class="workspace">
-      <section class="left-column">
-        <div class="panel">
-          <div class="panel-header">
-            <h2 id="list-heading">Pakistan region, last 30 days</h2>
-            <span class="panel-hint">Tap an event for details</span>
-          </div>
-          <div id="event-list" class="event-list">
-            <div class="empty-state">Loading live events...</div>
-          </div>
+      <!-- Left: Event Feed + Citizen Alerts Log -->
+      <section class="feed-column">
+        <div class="section-bar">
+          <h2 id="feed-heading">PAKISTAN FEED</h2>
+          <span id="feed-meta" class="mono section-meta">LOADING...</span>
         </div>
 
-        <div class="panel alerts-panel">
-          <div class="panel-header">
-            <h2>Citizen Alerts (last 24 hours)</h2>
-            <span class="panel-hint">BigQuake · Swarm · Upgraded</span>
+        <div id="search-notice" class="search-notice hidden">
+          <span id="search-notice-text" class="mono"></span>
+          <button id="search-notice-reset" class="retro-btn retro-btn-ghost mono" type="button">RESET FILTER</button>
+        </div>
+
+        <div id="event-list" class="event-list" role="listbox" aria-label="Events list">
+          <div class="empty-box mono">LOADING TELEMETRY...</div>
+        </div>
+
+        <!-- Citizen Alerts Log (24h window) -->
+        <div class="alerts-block">
+          <div class="section-bar">
+            <h2>CITIZEN ALERTS</h2>
+            <span class="mono section-meta">LAST 24H · BIGQUAKE / SWARM / UPGRADED</span>
           </div>
           <ul id="alerts-list" class="alerts-list">
-            <li class="empty-state" style="border:none;background:transparent;padding:0.5rem;">
-              No active citizen alerts in the last 24 hours.
-            </li>
+            <li class="alerts-empty mono">NO ACTIVE ALERTS IN THE LAST 24 HOURS.</li>
           </ul>
         </div>
       </section>
 
-      <aside class="panel" id="detail-panel" aria-live="polite">
-        <div class="detail-empty">
-          Tap any event on the left to inspect depth, UTC/PKT times, nearby activity, and data quality notes.
+      <!-- Right: Sticky AccuWeather-Style Precision Detail Panel -->
+      <aside class="detail-column">
+        <div id="detail-panel" class="detail-panel" aria-live="polite">
+          <div class="detail-empty mono">
+            SELECT AN EVENT TO INSPECT MAGNITUDE, DEPTH, SEVERITY GAUGE, AND COORDINATES.
+          </div>
         </div>
       </aside>
     </main>
 
-    <footer class="footer-note">
-      <span>Severity scale: 1–3 green (minor), 4–6 yellow (moderate), 7–9 red (strong).</span>
-      <span>Sources: USGS, NASA EONET, local seismic bulletins.</span>
+    <!-- Minimal Swiss Footer -->
+    <footer class="footer mono">
+      <span>SEVERITY ZONES: 1–3 FOREST (LOW) · 4–6 LIME (MODERATE) · 7–9 FUCHSIA (SEVERE)</span>
+      <span>SOURCES: USGS · NASA EONET · LOCAL CSV BULLETINS</span>
     </footer>
   </div>
 
-  <script src="/app.js"></script>
+  <script type="module" src="/src/main.js"></script>
 </body>
 </html>

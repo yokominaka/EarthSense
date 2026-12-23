@@ -10,6 +10,10 @@ __pycache__/
 venv/
 *.egg-info/
 
+# Node / Vite UI build artifacts
+node_modules/
+ui/dist/
+
 # Temporary and log files
 *.tmp
 *.log

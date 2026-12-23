@@ -195,3 +195,20 @@ A **contract** is a written agreement on the exact column names, JSON message sh
 
 ### Milestone 8 Final Viva Practice Questions
 *(Answers will be refined here after you reply in chat!)*
+
+---
+
+## UI Revamp (Neo-Swiss × AccuWeather Edition)
+
+### Key Concepts in Simple Words
+1. **Multi-stage Docker build (`ui/Dockerfile`):**
+   - Stage 1 (`node:22.12-alpine`) installs our pinned frontend libraries (`vite`, `gsap`, `fuse.js`, `lenis`) and compiles a tiny static bundle (`dist/`).
+   - Stage 2 (`nginx:1.27.3-alpine`) copies only `dist/` and `nginx.conf`, keeping the final container super small and running with zero Node runtime overhead on `docker compose up`.
+2. **Postel's Law in Fuzzy Search (`ui/src/search.js`):**
+   - *"Be liberal in what you accept, conservative in what you emit."* `Fuse.js` tolerates typos (`"alask"`, `"chtral"`, `"quett"`), friendly aliases (`"nasa"` → `eonet`, `"prelim"` → `preliminary`), and magnitude/depth shorthands (`m5`, `>=5.5`, `shallow`, `deep`), while never crashing on missing/null event fields.
+3. **Fluid Motion (`ui/src/motion.js` & `ui/src/odometer.js`):**
+   - **GSAP `Flip`** handles selection-hop transitions on region tabs and selected event rows.
+   - **GSAP `ScrollTrigger` + `Lenis`** handle clean scroll reveals without jank.
+   - **GSAP `ScrambleTextPlugin`** adds subtle retro teletype decodes on the welcome headline, live alerts, and selected event IDs.
+   - **GSAP digit-reel odometers** roll each digit (`0–9`) vertically in slashed-zero `JetBrains Mono` (`tabular-nums slashed-zero`).
+   - All animations automatically simplify when the user has `prefers-reduced-motion: reduce` enabled.

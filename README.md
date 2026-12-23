@@ -25,7 +25,7 @@ flowchart LR
   subgraph Delivery ["Delivery Side (Maham)"]
     RED["Redis pub/sub (events.changed)"]
     API["FastAPI (REST + WS /ws)"]
-    UI["earthsense-ui (nginx + HTML/CSS/JS)"]
+    UI["earthsense-ui (Vite + GSAP + Fuse.js + nginx)"]
   end
 
   subgraph Monitoring ["Observability (Maham + Hamza)"]
@@ -211,6 +211,6 @@ Full runbook with viva talking points: [docs/demo.md](docs/demo.md).
 | Member | Roll No. | Ownership |
 |---|---|---|
 | **Hamza Naseer** | 2025-AI-411 | Ingestor (cron + backfill + CSV inbox), staging volume, RabbitMQ & dead-letter queue, worker pool & adapters (`usgs`, `eonet`, `csv_bulletin`), PostgreSQL schema (`db/schema.sql`), cleaning engine & region polygons, unit tests |
-| **Maham Abid** | 2025-AI-372 | Redis pub/sub integration, FastAPI REST + WebSocket service, EarthSense citizen web dashboard (nginx + HTML/CSS/JS), Prometheus DNS discovery, Grafana provisioned dashboard & alerts, Docker Compose stack |
+| **Maham Abid** | 2025-AI-372 | Redis pub/sub integration, FastAPI REST + WebSocket service, EarthSense citizen web dashboard (Vite + GSAP + Fuse.js + Lenis + nginx, Neo-Swiss × AccuWeather theme), Prometheus DNS discovery, Grafana provisioned dashboard & alerts, Docker Compose stack |
 
 Both team members can run and explain every component of the system (see [docs/viva-notes.md](docs/viva-notes.md) and [docs/demo.md](docs/demo.md)).
