@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Viva Demo 1 — Scaling: 1 worker vs 4 workers processing 50 batches.
+"""Scaling: 1 worker vs 4 workers processing 50 batches.
 
 Steps:
 1. Scale to 1 worker with DEMO_DELAY_SECONDS=0.5, queue 50 batches, time until drained.
