@@ -35,7 +35,7 @@ def main() -> None:
     args = parser.parse_args()
 
     print("=== DEMO 1: SCALING (1 worker vs 4 workers) ===")
-    print(f"Tip: Watch Grafana throughput panel at http://localhost:{GRAFANA_PORT}")
+    print(f"Tip: Watch Grafana throughput panel at http://43.204.216.89:{GRAFANA_PORT}/d/earthsense-health/earthsense-pipeline-health")
     stamp = int(time.time())
 
     try:
