@@ -1,6 +1,5 @@
 -- EarthSense PostgreSQL Schema (runs automatically on first container start)
 -- Owner: Hamza Naseer (2025-AI-411)
--- Matches Contract 1 in docs/contracts.md.
 
 -- 1. batches: one row per raw staged file (created before events/rejected_rows for FKs)
 CREATE TABLE IF NOT EXISTS batches (
