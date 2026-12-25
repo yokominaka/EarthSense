@@ -1,6 +1,7 @@
 # EarthSense
 
 **EarthSense** is a containerized, live earthquake and natural-event data pipeline built for our **Programming with AI** course project. It collects raw data from **USGS**, **NASA EONET**, and a local **CSV seismic bulletin inbox**, cleans it with a pool of **4 identical workers** connected via **RabbitMQ**, stores it safely in **PostgreSQL**, streams real-time updates over **Redis + FastAPI WebSockets** to a citizen web dashboard, and monitors pipeline health with **Prometheus, Pushgateway, and Grafana**.
+[EarthSense WebPage](http://43.204.216.89/)
 
 ---
 
