@@ -3,6 +3,7 @@
 # - All worker replicas discovered dynamically via Docker DNS (`worker:8001`)
 # - RabbitMQ per-queue metrics (`/metrics/per-object` on port 15692)
 # - Pushgateway metrics pushed by the short-lived cron ingestor
+#person2
 
 global:
   scrape_interval: 15s
