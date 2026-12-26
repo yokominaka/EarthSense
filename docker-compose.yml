@@ -1,6 +1,7 @@
 # EarthSense Docker Compose stack
 # Owner: Maham Abid (2025-AI-372)
 # Starts all 10 services with pinned versions, healthchecks, named volumes, and restart policies.
+#.yml
 
 services:
   # --- Data Storage & Messaging ---
