@@ -1,4 +1,5 @@
 # Stage 1: Build optimized static bundle with Vite
+#person2
 FROM node:22.12-alpine AS builder
 
 WORKDIR /app
