@@ -1,3 +1,4 @@
+#person2
 """EarthSense FastAPI service (Milestone 5: REST + Redis subscriber + WebSocket).
 
 Implements Contract 4 from docs/contracts.md:
